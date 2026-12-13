@@ -81,3 +81,15 @@ func TestSignerMalformedFieldsRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestParseEndpointWithoutLegacyUDP(t *testing.T) {
+	out := strings.Replace(fixture(t), "self_udp_port = 8000\n", "", 1)
+	if _, _, err := ParseEndpoint(out, "2", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"self_udp_port", "self_direct_udp_port", "self_direct_udp_auth_port", "self_encrypted_tcp_port"} {
+		if _, _, err := ParseEndpoint(out+"\n"+key+" = 8000\n", "2", false); err == nil {
+			t.Errorf("accepted unexpected %s", key)
+		}
+	}
+}

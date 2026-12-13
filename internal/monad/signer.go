@@ -54,6 +54,15 @@ func lastField(line string) string {
 // passed to the signer; a lower emitted value is a hard stop, a higher one a
 // warning the caller prints.
 func ParseSignerOutput(out string, requested string) (Signed, string, error) {
+	return ParseEndpoint(out, requested, true)
+}
+
+func ParseEndpoint(out, requested string, legacyUDP bool) (Signed, string, error) {
+	for _, key := range []string{"self_direct_udp_port", "self_direct_udp_auth_port", "self_encrypted_tcp_port"} {
+		if _, ok := signerLine(out, key); ok {
+			return Signed{}, "", ui.Die("Unexpected signer field: " + key)
+		}
+	}
 	var s Signed
 	for _, key := range []string{"self_address", "self_tcp_port", "self_udp_port", "self_auth_port", "self_record_seq_num", "self_name_record_sig"} {
 		count := 0
@@ -84,7 +93,11 @@ func ParseSignerOutput(out string, requested string) (Signed, string, error) {
 	if !netinfo.ValidPort(tcp) {
 		return s, "", ui.Die("Signer emitted an unusable self_tcp_port ('" + tcp + "'). Nothing written.")
 	}
-	if !netinfo.ValidPort(udp) {
+	if !legacyUDP {
+		if _, ok := signerLine(out, "self_udp_port"); ok {
+			return s, "", ui.Die("Unexpected self_udp_port in signer output")
+		}
+	} else if !netinfo.ValidPort(udp) {
 		return s, "", ui.Die("Signer emitted an unusable self_udp_port ('" + udp + "'). Nothing written.")
 	}
 	if !netinfo.ValidPort(auth) {
@@ -92,7 +105,7 @@ func ParseSignerOutput(out string, requested string) (Signed, string, error) {
 	}
 	// node.toml holds a single port inside self_address, so the two must
 	// agree; otherwise writing the combined form would silently drop one.
-	if tcp != udp {
+	if legacyUDP && tcp != udp {
 		return s, "", ui.Die("Signer emitted different TCP and UDP ports ("+tcp+" / "+udp+").",
 			"self_address carries one port, so this cannot be written unambiguously.",
 			"Nothing has been changed.")

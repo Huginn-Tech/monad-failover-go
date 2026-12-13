@@ -143,6 +143,7 @@ func (r *Run) confirmPlan() error {
 	}
 	r.c.Blank()
 	r.c.Warn("Stop the old validator before continuing.")
+	r.c.Warn("Confirm it cannot restart, including after reboot or automatic recovery. An unreachable host is not proof.")
 	r.c.Println("      " + ui.Bold + "systemctl stop monad-bft monad-execution monad-rpc" + ui.Reset)
 	r.c.Blank()
 	ans, err := r.c.Ask("Confirm this plan and proceed with cutover? (y/N)")
@@ -168,7 +169,15 @@ func (r *Run) confirmPlan() error {
 
 func (r *Run) cutover() error {
 	r.c.Phase(7, PhasesTotal, "CUTOVER")
+	if r.snapshotStatus == "bls-mismatch" {
+		return ui.Die("Saved plan has a BLS mismatch. Review the validator identity before recovery.")
+	}
 	if r.st.Get("swap_done") != "1" {
+		if r.st.Get("cutover_started") != "1" {
+			if err := r.recheckPlan(); err != nil {
+				return err
+			}
+		}
 		if err := r.confirmPlan(); err != nil {
 			return err
 		}
@@ -188,6 +197,14 @@ func (r *Run) cutover() error {
 
 		// From here on the run mutates the live node: mark it, so a later run
 		// without --resume refuses to start fresh over a half-swapped identity.
+		if r.st.Get("cutover_started") != "1" {
+			if err := r.checkUnits(); err != nil {
+				return err
+			}
+			if err := r.checkOriginalFiles(); err != nil {
+				return err
+			}
+		}
 		if err := r.st.Set("cutover_started", "1"); err != nil {
 			return err
 		}
@@ -235,6 +252,9 @@ func (r *Run) cutover() error {
 			return err
 		}
 	} else {
+		if err := r.confirmPlan(); err != nil {
+			return err
+		}
 		r.c.OK("Files were already swapped by an earlier attempt; bringing services up")
 	}
 
@@ -435,12 +455,19 @@ func (r *Run) verify() error {
 	if err := r.postVerify(); err != nil {
 		return err
 	}
+	// Verification may be resumed long after the services started.
+	// Do not export backups for a different identity or config.
+	if err := r.verifyLiveIdentity(); err != nil {
+		return ui.Die("Live identity verification failed before backup export.",
+			"Services may already be running. Check both keys, node.toml and ownership against the confirmed plan.",
+			"Do not start the old validator. Preserve the saved state and follow docs/recovery.md.")
+	}
 	r.checkUptimeAPI()
 	if err := r.refreshKeyBackups(); err != nil {
-		return ui.Die("Key backup export failed after an otherwise successful promotion.",
-			"The validator itself is live — nothing else is wrong. Previous backup",
+		return ui.Die("Key backup export failed after cutover.",
+			"Check sync and participation independently. Previous backup",
 			"copies are preserved as *.bak in "+r.p.BackupRoot+".",
-			"Retry just this export with: "+r.opt.Argv0+" --resume")
+			"Retry verification and export with: "+r.opt.Argv0+" --resume")
 	}
 	r.refreshPubkeyList()
 	if !r.verifyPending {
@@ -718,7 +745,7 @@ func (r *Run) finish() error {
 		r.c.Println("  running. The node has not reported in-sync yet, which is normal for")
 		r.c.Println("  a short while after a migration.")
 		r.c.Blank()
-		r.c.Println("  Nothing to do now. Re-check when you want:  " + ui.Bold + r.opt.Argv0 + " --resume" + ui.Reset)
+		r.c.Println("  Re-check sync before closing the migration:  " + ui.Bold + r.opt.Argv0 + " --resume" + ui.Reset)
 		r.c.Blank()
 		return nil
 	}
@@ -730,6 +757,7 @@ func (r *Run) finish() error {
 	r.c.Println(ui.Green + "════════════════════════════════════════════════════════════" + ui.Reset)
 
 	r.c.Blank()
+	r.c.Println("  Services and sync verified. Confirm consensus participation independently.")
 	r.c.Println(ui.Bold + "NODE STATUS" + ui.Reset)
 	r.c.Println("journalctl -fu monad-bft")
 

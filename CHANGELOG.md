@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.4-rc.1 — testnet candidate
+
+- Keep explicit name record signing. Preserve split TCP endpoints when legacy
+  UDP is absent. Refuse mixed or unsupported port configurations.
+- Block conflicting BLS records, missing original backups and masked required
+  units before cutover. Check the saved plan against the current snapshot and
+  detected address on resume.
+- Repeat operator confirmation before restarting after a completed swap.
+  Verify live files before backup export, including on verification retries.
+- See docs/testnet-017.md for live acceptance and recovery checks.
+
 ## 0.4.3 — 2026-09-15
 
 Checked against the official migration procedure step by step; the flow

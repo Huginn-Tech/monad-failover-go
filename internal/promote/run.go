@@ -17,6 +17,7 @@ import (
 	"github.com/s0urledd/monad-failover-go/internal/nodeconf"
 	"github.com/s0urledd/monad-failover-go/internal/paths"
 	"github.com/s0urledd/monad-failover-go/internal/place"
+	"github.com/s0urledd/monad-failover-go/internal/record"
 	"github.com/s0urledd/monad-failover-go/internal/rpcsync"
 	"github.com/s0urledd/monad-failover-go/internal/state"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
@@ -224,6 +225,11 @@ func (r *Run) Promote() error {
 		}
 	}
 
+	if r.st.Get("cutover_started") != "1" {
+		if _, err := record.Inspect(r.p.NodeToml); err != nil {
+			return ui.Die(err.Error())
+		}
+	}
 	if r.todo(1) {
 		r.c.Phase(1, PhasesTotal, "PREFLIGHT")
 		if err := r.checkSync(); err != nil {
@@ -263,6 +269,11 @@ func (r *Run) Promote() error {
 		}
 	}
 
+	if r.opt.Resume && !r.todo(3) && r.st.Get("cutover_started") != "1" {
+		if err := r.checkOriginalFiles(); err != nil {
+			return err
+		}
+	}
 	if r.todo(4) {
 		if err := r.importKeys(); err != nil {
 			return err
@@ -836,6 +847,9 @@ func (r *Run) chooseSeq() error {
 	body, fetchErr := foundation.Fetch(r.p.FoundationBase, r.network)
 	res, note := foundation.Lookup(body, fetchErr, r.network, r.secpPub, r.blsPub, r.p.FoundationMaxAge, r.now())
 	r.snapshotName = res.Name
+	if note == foundation.NoteBLSMismatch {
+		return ui.Die(note, "Check that bls-backup belongs to the same validator as secp-backup.")
+	}
 	if note == "" {
 		r.foundSeq, r.foundKnown = res.Seq, true
 		r.snapshotStatus = "found"
@@ -954,17 +968,21 @@ func (r *Run) signRecord() error {
 		r.c.Println("  The name record will carry " + r.ip + ". Peers must reach this node there.")
 	}
 
+	layout, err := record.Inspect(r.d.TomlNew)
+	if err != nil {
+		return ui.Die(err.Error())
+	}
 	if err := nodeconf.SanitizePlaceholders(r.d.TomlNew); err != nil {
 		return err
 	}
 	r.c.OK("Placeholders sanitized")
 
 	r.c.Step("SIGN NAME RECORD (seq " + r.newSeq + ")")
-	out, err := r.tools.SignNameRecord(r.ip, r.newSeq, r.d.SecpNew)
+	out, err := r.tools.SignNameRecord(r.ip, r.newSeq, r.d.SecpNew, layout.LegacyUDP)
 	if err != nil {
 		return err
 	}
-	signed, warning, err := monad.ParseSignerOutput(out, r.newSeq)
+	signed, warning, err := monad.ParseEndpoint(out, r.newSeq, layout.LegacyUDP)
 	if err != nil {
 		return err
 	}
@@ -979,8 +997,12 @@ func (r *Run) signRecord() error {
 	r.selfAddress, r.selfAuthPort, r.selfSeq, r.selfSig = signed.Address, signed.AuthPort, signed.Seq, signed.Sig
 
 	r.c.Step("PATCH node.toml")
+	address := signed.Address
+	if layout.Split {
+		address = r.ip
+	}
 	for _, e := range []struct{ k, v string }{
-		{"self_address", `"` + signed.Address + `"`},
+		{"self_address", `"` + address + `"`},
 		{"self_auth_port", signed.AuthPort},
 		{"self_record_seq_num", signed.Seq},
 		{"self_name_record_sig", `"` + signed.Sig + `"`},
@@ -989,7 +1011,7 @@ func (r *Run) signRecord() error {
 			return err
 		}
 	}
-	for _, kv := range [][2]string{{"self_address", signed.Address}, {"self_auth_port", signed.AuthPort}, {"self_record_seq_num", signed.Seq}, {"self_name_record_sig", signed.Sig}} {
+	for _, kv := range [][2]string{{"self_address", address}, {"self_auth_port", signed.AuthPort}, {"self_record_seq_num", signed.Seq}, {"self_name_record_sig", signed.Sig}} {
 		value, err := nodeconf.ReadValue(r.d.TomlNew, kv[0], "peer_discovery")
 		if err != nil || value != kv[1] {
 			return ui.Die("Staged config does not match signer output: " + kv[0])

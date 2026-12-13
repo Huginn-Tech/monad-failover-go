@@ -10,6 +10,7 @@ import (
 	"github.com/s0urledd/monad-failover-go/internal/nodeconf"
 	"github.com/s0urledd/monad-failover-go/internal/paths"
 	"github.com/s0urledd/monad-failover-go/internal/place"
+	"github.com/s0urledd/monad-failover-go/internal/record"
 	"github.com/s0urledd/monad-failover-go/internal/rpcports"
 	"github.com/s0urledd/monad-failover-go/internal/rpcsync"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
@@ -68,6 +69,10 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	c.Step("FILES & ENVIRONMENT")
 	if _, err := os.Stat(p.NodeToml); err == nil {
 		c.OK("node.toml")
+		if _, err := record.Inspect(p.NodeToml); err != nil {
+			c.Cross(err.Error())
+			fails++
+		}
 	} else {
 		c.Cross("missing: " + p.NodeToml)
 		fails++

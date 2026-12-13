@@ -1,6 +1,8 @@
 package promote
 
 import (
+	"fmt"
+
 	"github.com/s0urledd/monad-failover-go/internal/systemd"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
 )
@@ -16,6 +18,18 @@ func unitProblems() ([]string, error) {
 		path, err := systemd.UnitFile(u)
 		if err != nil {
 			return nil, err
+		}
+		if path != "" {
+			masked, err := systemd.Masked(u)
+			if err != nil {
+				return nil, err
+			}
+			if masked {
+				if u != "monad-rpc" {
+					return nil, fmt.Errorf("%s is masked and required for validation. Resolve the mask before stopping the source", u)
+				}
+				continue
+			}
 		}
 		switch {
 		case path == "":

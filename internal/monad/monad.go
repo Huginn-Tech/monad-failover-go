@@ -153,17 +153,19 @@ func (t Tools) ExportBackup(path, keyType, out string) error {
 
 // SignNameRecord runs the signer with the standard P2P ports and returns its
 // stdout. stderr is dropped: the call carries the password on argv.
-func (t Tools) SignNameRecord(ip, seq, keystorePath string) (string, error) {
+func (t Tools) SignNameRecord(ip, seq, keystorePath string, legacyUDP bool) (string, error) {
 	// No --node-config on purpose: with it the signer reads the seq from the
 	// current node.toml (stale on a fresh full node) and ignores the argument.
 	cmd := exec.Command("monad-sign-name-record",
 		"--ip", ip,
 		"--tcp-port", "8000",
-		"--udp-port", "8000",
 		"--authenticated-udp-port", "8001",
 		"--self-record-seq-num", seq,
 		"--keystore-path", keystorePath,
 		"--password", string(t.Password))
+	if legacyUDP {
+		cmd.Args = append(cmd.Args, "--udp-port", "8000")
+	}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, io.Discard
 	err := cmd.Run()

@@ -197,8 +197,11 @@ used. The snapshot's network and chain id must be the ones this node is on and
 its timestamp must be recent. The entry must match your SECP key exactly and be
 unique, and its BLS key must match the key you imported. A validator with no
 published record is reported as unknown, never as sequence zero, and a sequence
-outside the range a JSON number carries intact is refused. Anything that fails
-these checks falls back to entering the number yourself, with the reason shown.
+outside the range a JSON number carries intact is refused. A conflicting BLS key
+blocks the run. A missing or unusable snapshot permits manual input during
+initial preparation. Before the swap, resume refuses to reuse a previously
+verified sequence if the snapshot can no longer confirm the identity and floor.
+Operator confirmation cannot establish the remote host's state independently.
 
 ## Services active is not the same as validating
 
@@ -233,7 +236,7 @@ an inactive result are advisory and do not prevent key backup export.
 ## Reporting a vulnerability
 
 Report vulnerabilities privately via
-[GitHub security advisories](https://github.com/s0urledd/monad-failover-go/security/advisories/new)
+[GitHub security advisories](https://github.com/Huginn-Tech/monad-failover-go/security/advisories/new)
 rather than public issues. Reports are acknowledged on a best-effort basis, and
 key-handling issues are treated as top priority.
 

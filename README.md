@@ -1,6 +1,6 @@
 # monad-failover
 
-[![ci](https://github.com/s0urledd/monad-failover-go/actions/workflows/ci.yml/badge.svg)](https://github.com/s0urledd/monad-failover-go/actions/workflows/ci.yml)
+[![ci](https://github.com/Huginn-Tech/monad-failover-go/actions/workflows/ci.yml/badge.svg)](https://github.com/Huginn-Tech/monad-failover-go/actions/workflows/ci.yml)
 [![go](https://img.shields.io/badge/Go-00ADD8?logo=go&logoColor=white)](go.mod)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -8,9 +8,10 @@ Promotes a synced Monad full node to a validator, following the official
 [node migration](https://docs.monad.xyz/node-ops/node-recovery/node-migration) procedure.
 Use it for a planned migration or recovery when the old server is unavailable.
 It runs on the target full node using your validator key backups, with no
-connection to the old server required.
+connection to the old server required. Proceed only when you can independently
+confirm the source cannot resume signing. An unreachable host may still be active.
 
-0.4.3 is under validation on testnet. Do not use it on a mainnet validator
+0.4.4-rc.1 awaits live testnet validation. Do not use it on a mainnet validator
 before 1.0.
 
 ## How it works
@@ -23,7 +24,7 @@ before 1.0.
 2. Preparation and signing are complete before the switch. The tool shows the
    plan: host, public IP, both public keys, what the Foundation snapshot knows
    about them, sequence, beneficiary and node name, each with where it came
-   from. Stop the old validator (or ensure it is offline), then confirm the plan
+   from. Stop the old validator and prevent automatic restart, then confirm the plan
    to begin cutover. Rejecting the plan removes the staged files and the run
    state; nothing on the node has changed.
 3. The tool rechecks the prepared files, masks and stops the target services,
@@ -52,25 +53,39 @@ The Foundation snapshot suggests a sequence when it has a matching record.
 Use a number higher than every sequence this identity has used, even if that
 exceeds the suggestion. Without a usable record, enter the number yourself.
 
-## Install
+## Build the testnet candidate
 
-On the target full node, as root. The checksum is verified before the
-binary is installed:
-
-```bash
-curl -fsSLO https://github.com/s0urledd/monad-failover-go/releases/download/v0.4.3/monad-failover &&
-echo "a0d5f3bb0bd602c0ee75aad361c7c0431821dc3a60ff487ae56c1cc9ba6f833f  monad-failover" | sha256sum -c - &&
-install -m 755 monad-failover /usr/local/bin/monad-failover
-```
-
-To build from source, install Go 1.24.7 or later and run:
+From the reviewed checkout, use Go 1.24.7 on Linux. Verify the result before
+installing. The digest below belongs to the candidate only.
 
 ```bash
-git clone https://github.com/s0urledd/monad-failover-go
-cd monad-failover-go && git checkout v0.4.3
-CGO_ENABLED=0 go build -o monad-failover ./cmd/monad-failover
-install -m 755 monad-failover /usr/local/bin/monad-failover
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o monad-failover ./cmd/monad-failover &&
+echo "3c7d0f76455d07476c8e4c253cd5d045bb475d28e5a1fbaf9f6f88dd59e4a6b1  monad-failover" | sha256sum -c - &&
+./monad-failover --version
 ```
+
+After review and verification, install on the testnet target as root with
+`install -m 755 monad-failover /usr/local/bin/monad-failover`.
+
+<details>
+<summary>Only after the v0.4.4-rc.1 tag and binary are published</summary>
+
+```bash
+git clone https://github.com/Huginn-Tech/monad-failover-go &&
+cd monad-failover-go && git checkout v0.4.4-rc.1
+```
+
+Alternatively, download the matching release asset and verify the same digest.
+
+```bash
+curl -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.4-rc.1/monad-failover &&
+echo "3c7d0f76455d07476c8e4c253cd5d045bb475d28e5a1fbaf9f6f88dd59e4a6b1  monad-failover" | sha256sum -c -
+```
+
+</details>
+
+For the earlier 0.16.x workflow, see the [v0.4.2 release](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.2).
+It lacks the changes described here. Always verify the digest for the exact release.
 
 The binary is static. It calls `systemctl`, `monad-keystore`,
 `monad-sign-name-record` and, when installed, `monad-status`.
@@ -116,10 +131,17 @@ server. See [recovery](docs/recovery.md) if resume cannot finish.
 
 ## Compatibility and operator notes
 
-Maintained to track Monad updates. Validated with Monad 0.16.x; the signer's
-`--ip`, `--tcp-port` and `--udp-port` flags (0.16 and later) are required.
-The tool targets standard P2P ports: TCP/UDP `8000` and authenticated UDP
-`8001`. Custom P2P ports are not supported.
+See the [v0.17.0 testnet protocol](docs/testnet-017.md).
+Signing remains mandatory. The candidate preserves combined addresses and split
+TCP 8000 with authenticated UDP 8001, with or without legacy UDP 8000. Custom
+ports, direct UDP and encrypted TCP are outside this migration profile.
+
+Before cutover, resume checks the original files against the target backup and
+rechecks the saved sequence and automatically detected IP. A conflicting BLS
+key blocks promotion. Masked BFT and execution units block preparation. A masked
+RPC unit stays masked. Verification checks the placed identity before export.
+After an interrupted swap, confirm the old validator
+cannot restart before authorizing service startup again.
 
 - Block public access to RPC and metrics ports (8080, 8081, 9143, etc.).
   Allow trusted sources only.

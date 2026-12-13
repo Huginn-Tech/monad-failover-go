@@ -48,7 +48,9 @@ emit() { case " ${MOCK_SIGNER_OMIT:-} " in *" $1 "*) return 0 ;; esac; echo "$2"
 
 emit self_address        "self_address = \"$IP\""
 emit self_tcp_port       "self_tcp_port = $TCP_PORT"
-emit self_udp_port       "self_udp_port = ${MOCK_UDP_PORT:-${UDP_PORT:-$TCP_PORT}}"
+if [[ -n "$UDP_PORT" ]]; then
+  emit self_udp_port     "self_udp_port = ${MOCK_UDP_PORT:-$UDP_PORT}"
+fi
 emit self_record_seq_num "self_record_seq_num = $(( SEQ + ${MOCK_SEQ_OFFSET:-0} ))"
 emit self_auth_port      "self_auth_port = ${AUTH_PORT:-8001}"
 emit self_name_record_sig "self_name_record_sig = \"$sig\""
