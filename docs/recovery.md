@@ -7,17 +7,21 @@ start services while the tool reports mismatched keys or config.
 ## First: where did the run stop?
 
 What is safe depends on whether the validator has run on this server yet.
-Read it from the state file (as text, never as shell code):
+Check service status and the journal as well as the state file. The file
+alone cannot tell you whether a service started. If in doubt, keep the old
+validator isolated and treat the target as having run.
 
 ```bash
+systemctl status monad-bft monad-execution
+journalctl -u monad-bft -u monad-execution -e
 grep -E '^(last_step|cutover_started|swap_done)=' /var/lib/monad-failover/state
 ```
 
 | State | Meaning | Ways forward |
 |---|---|---|
 | no `cutover_started=1` | Nothing on this node has changed | `--resume`, or run again without `--resume` for a fresh plan. The old validator can run again as it was |
-| `cutover_started=1`, no `swap_done=1` | The switch began; the services are stopped and masked; some files may be placed | `--resume` finishes it. To go back instead, restore this node as described below. The validator never started here, so the old validator can run again as it was |
-| `swap_done=1`, `last_step=6` | The validator keys and config are in place; the services did not start | Fix what stopped them, then `--resume` |
+| `cutover_started=1`, no `swap_done=1` | Masking or stopping may have failed, or files may be partly replaced | Use `--resume`. Restore only if you have verified that the validator never ran here. |
+| `swap_done=1`, `last_step=6` | The files are in place. Services may already be unmasked or running. | Check the units, then use `--resume`. Declining startup leaves existing services as they are. |
 | `last_step=7` or the services ran | **The validator has run on this server** | `--resume` only. Do not restore the full-node backup below: that takes the validator down, and the old server can only take over again with a newly signed record of a higher sequence |
 
 ## Common cases
@@ -29,7 +33,9 @@ grep -E '^(last_step|cutover_started|swap_done)=' /var/lib/monad-failover/state
   the failure and follow the printed start/resume commands. A unit you masked
   before the run is not automatically unmasked. Consensus and execution are
   required; an intentionally masked RPC unit can stay masked.
-- Sync is pending (exit code 2): let the node catch up, then run `--resume` to recheck.
+- For pending sync (exit code 2), let the node catch up. If no source is
+  available, install `monad-status` or make the local RPC available. Run
+  `--resume` to recheck. Keep RPC closed to the public.
 - Backup export failed: preserve the validator backup files you supplied and
   the timestamped `.bak` copies. Fix the reported cause, then run `--resume`.
 
@@ -44,7 +50,7 @@ validator identity with the full-node identity saved before cutover. It does
 **not** return the validator role to the old server, undo a published sequence,
 or guarantee the restored node immediately syncs.
 
-Use the specific `failover-<timestamp>` directory printed by the interrupted
+Use the specific `failover-<timestamp>-<id>` directory printed by the interrupted
 run, not the top-level directory containing `secp-backup` and `bls-backup`.
 The expected files are `node.toml`, `id-secp` and `id-bls`. You also need the
 target's original `KEYSTORE_PASSWORD` in `/home/monad/.env`; the tool does not
@@ -82,7 +88,8 @@ fails. These are the default installation paths; review any custom paths first.
    All three must appear. Review `node.toml` locally, including the full-node
    name and settings. Do not paste key contents into support messages.
 
-3. Mask and stop all three services. Confirm they are masked and none is active:
+3. Mask and stop the installed services. Omit `monad-rpc` if absent.
+   Confirm all installed units are masked and none is active.
 
    ```bash
    systemctl mask monad-bft monad-execution monad-rpc
@@ -129,13 +136,12 @@ fails. These are the default installation paths; review any custom paths first.
    systemctl unmask monad-bft monad-execution &&
    systemctl start monad-bft monad-execution
    systemctl status monad-bft monad-execution
-   monad-status
+   if command -v monad-status >/dev/null; then monad-status; fi
    ```
 
-   If RPC was unmasked, include `monad-rpc` in the unmask command.
+   If RPC was installed and unmasked, include `monad-rpc` in the unmask command.
    Start it only if previously running. A saved `rpc_inactive=1` means
-   it was stopped. Preserve
-   operator masks. Check logs and full-node sync, then release the lock with
+   it was stopped. Preserve operator masks. Check logs and full-node sync, then release the lock with
    `exec 9>&-`. Retain the archived state and backup until recovery is verified.
 
 To return the validator role to another server, follow a new migration with a

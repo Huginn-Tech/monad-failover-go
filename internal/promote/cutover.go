@@ -91,6 +91,9 @@ func (r *Run) showPlan() {
 	r.c.Println("┌─ PLAN ─────────────────────────────────────────────────────")
 	row("hostname", host)
 	row("network", r.network)
+	if r.syncSkipped {
+		row("sync", "not verified, confirmed by operator")
+	}
 	row("public ip", r.ipLine())
 	row("address", r.selfAddress+", auth port "+r.selfAuthPort)
 	if l, err := record.Inspect(stagedOrLive(r.d.TomlNew, r.p.NodeToml)); err == nil {
@@ -143,7 +146,7 @@ func (r *Run) confirmPlan(restartOnly bool) error {
 	switch {
 	case restartOnly:
 		r.c.Println("  The validator keys and config are already in place on this host.")
-		r.c.Println("  What is left is to start the services.")
+		r.c.Println("  Services may already be running. Check their status before proceeding.")
 	case started:
 		r.c.Println("  This cutover already began; the plan is what --resume finishes.")
 	default:
@@ -170,8 +173,9 @@ func (r *Run) confirmPlan(restartOnly bool) error {
 	if ans != "y" && ans != "yes" {
 		switch {
 		case restartOnly:
-			return ui.Die("Not started. The validator keys and config stay in place and the units stay masked.",
-				"Start them when the old validator is stopped: "+r.opt.Argv0+" --resume")
+			return ui.Die("No further changes made. Services may already be running on this host.",
+				"Keep the old validator stopped. Check: systemctl status monad-bft monad-execution",
+				"Finish with: "+r.opt.Argv0+" --resume")
 		case started:
 			return ui.Die("Plan rejected, but the cutover had already begun; nothing more was changed.",
 				"Finish it with: "+r.opt.Argv0+" --resume",
@@ -217,15 +221,15 @@ func (r *Run) cutover() error {
 		if err := r.checkPassword(); err != nil {
 			return err
 		}
+		if err := r.checkOriginalFiles(); err != nil {
+			return err
+		}
 		// From here on the run mutates the live node: mark it, so a later run
 		// without --resume refuses to start fresh over a half-swapped identity.
 		// The operator may have sat at the prompt for a while: look once more
 		// at everything that can still refuse, while refusing costs nothing.
 		if r.st.Get("cutover_started") != "1" {
 			if err := r.checkUnits(); err != nil {
-				return err
-			}
-			if err := r.checkOriginalFiles(); err != nil {
 				return err
 			}
 			if err := r.observeRPC(); err != nil {
@@ -473,15 +477,15 @@ func (r *Run) verifyLiveIdentity() error {
 	return nil
 }
 
-// checkExportedKeys refuses to export a backup of a key this migration did
-// not place. The validator is running here at this point, so the way out is
-// never the full-node restore.
-func (r *Run) checkExportedKeys() error {
+// Recheck keys on every verification retry, even after export. The operator
+// may have edited node.toml since starting the validator.
+func (r *Run) checkMigratedKeys() error {
 	for _, k := range []struct{ path, want, label string }{
 		{r.p.SecpKey, r.st.Get("staged_secp_sha"), "The SECP key"},
 		{r.p.BlsKey, r.st.Get("staged_bls_sha"), "The BLS key"},
 	} {
-		if !state.Sha64(k.want) || place.FileSHA(k.path) != k.want {
+		fi, err := os.Lstat(k.path)
+		if err != nil || !fi.Mode().IsRegular() || !state.Sha64(k.want) || place.FileSHA(k.path) != k.want {
 			return ui.Die(k.label+" at "+k.path+" is not the file this migration placed; no backup of it is exported.",
 				"The validator services are running on this host. Do not restore the full-node",
 				"backup and do not start the old validator.",
@@ -515,16 +519,12 @@ func (r *Run) verify() error {
 	if err := r.postVerify(); err != nil {
 		return err
 	}
+	if err := r.checkMigratedKeys(); err != nil {
+		return err
+	}
 	r.checkUptimeAPI()
 	// A pending sync retries verification, not an already completed export.
 	if r.st.Get("backups_exported") != "1" {
-		// Verification may be resumed long after the services started. The
-		// export reads the two live keystores, so those must still be the
-		// keys this migration placed. node.toml is not exported and is the
-		// operator's to edit once the validator runs here.
-		if err := r.checkExportedKeys(); err != nil {
-			return err
-		}
 		if err := r.refreshKeyBackups(); err != nil {
 			return ui.Die("Key backup export failed after cutover.",
 				"Check sync and participation independently. Previous backup",
@@ -558,7 +558,7 @@ func (r *Run) postVerify() error {
 			continue
 		}
 		if u == "monad-rpc" && r.st.Get("rpc_inactive") == "1" {
-			r.c.Println("  monad-rpc was inactive before migration. Left stopped.")
+			r.c.Println("  monad-rpc was inactive before migration. Startup is managed by the operator.")
 			continue
 		}
 		if pre[u] && !systemd.IsActive(u) {
@@ -581,19 +581,9 @@ func (r *Run) postVerify() error {
 	// in, and if it still has not caught up, say so rather than declaring
 	// success.
 	r.verifyPending = false
+	r.syncSkipped = false
 	haveStatus := monad.Have("monad-status")
 	var rpcCfg rpcsync.Config
-	if stopped, why := r.rpcLeftStopped(); !haveStatus && stopped {
-		r.verifyPending = true
-		r.pendingWhy = []string{
-			"Sync cannot be confirmed from this host: monad-status is not installed and",
-			why + ".",
-			"Install monad-status (https://docs.monad.xyz/node-ops/general-operations)",
-			"or start monad-rpc, then run: " + resume,
-		}
-		r.c.Warn("Sync not confirmed: monad-status is not installed and " + why + ".")
-		return nil
-	}
 	if !haveStatus {
 		// After cutover the node's RPC answers only once state sync is done,
 		// so an unverified reading inside the window is retried like a
@@ -627,6 +617,16 @@ func (r *Run) postVerify() error {
 			res := rpcsync.Verify(rpcCfg)
 			if res.Verdict == rpcsync.InSync {
 				r.c.OK("Node is in-sync")
+				return nil
+			}
+			// Never turn a failed sync reading into an approval on a later poll.
+			if status == "" && noSyncSource(res) {
+				if r.st.Get("sync_skipped") == "1" {
+					r.syncSkipped = true
+					return nil
+				}
+				r.verifyPending = true
+				r.pendingWhy = []string{noSyncMessage, "Start monad-rpc or install monad-status, then run: " + resume}
 				return nil
 			}
 			status = res.Detail
@@ -849,7 +849,11 @@ func (r *Run) finish() error {
 	r.c.Println(ui.Green + "════════════════════════════════════════════════════════════" + ui.Reset)
 
 	r.c.Blank()
-	r.c.Println("  Services and sync verified. Confirm consensus participation independently.")
+	if r.syncSkipped {
+		r.c.Warn("Sync verification skipped by operator. Verify sync and consensus participation independently.")
+	} else {
+		r.c.Println("  Services and sync verified. Confirm consensus participation independently.")
+	}
 	r.c.Println(ui.Bold + "NODE STATUS" + ui.Reset)
 	r.c.Println("journalctl -fu monad-bft")
 

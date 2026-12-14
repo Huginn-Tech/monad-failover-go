@@ -39,9 +39,9 @@ curl -s https://bucket.monadinfra.com/validator-data/testnet.json |
 ## 2. Prepare B
 
 - Monad 0.17.0 per the [upgrade guide](https://docs.monad.xyz/node-ops/upgrade-instructions/v0.17.0); UDP 8001 open.
-- A way to read sync: `monad-status` installed, or `monad-rpc` running. With
-  neither, the tool stops at the first check and says so. Do not open the
-  RPC to the public for this.
+- Use `monad-status` or a local RPC for the verified run. Keep RPC private.
+  When neither is available, a dry run warns. An operator-approved skip
+  must be recorded separately and cannot establish sync for this test.
 - The validator's `secp-backup` and `bls-backup` in a private directory
   (`700`, files `600`), not `/opt/monad/backup`.
 
@@ -87,7 +87,7 @@ without asking for the inputs. Leave it at the prompt for step 6.
 
 ## 6. Switch A to B
 
-On A, and note the UTC time:
+On A, record the UTC time. Omit `monad-rpc` if it is not installed.
 
 ```bash
 systemctl disable --now monad-bft monad-execution monad-rpc

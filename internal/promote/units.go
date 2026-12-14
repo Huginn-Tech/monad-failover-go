@@ -3,6 +3,7 @@ package promote
 import (
 	"strings"
 
+	"github.com/s0urledd/monad-failover-go/internal/rpcsync"
 	"github.com/s0urledd/monad-failover-go/internal/systemd"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
 )
@@ -144,18 +145,16 @@ func (r *Run) observeRPC() error {
 	return r.st.Set("rpc_inactive", inactive)
 }
 
-// rpcLeftStopped reports whether this run will not have monad-rpc running
-// after the cutover, and why, for the sync check that depends on it.
-func (r *Run) rpcLeftStopped() (bool, string) {
-	switch {
-	case r.st.Get("rpc_absent") == "1":
-		return true, rpcUnit + " is not installed"
-	case premasked(r.st.Get("premasked_units"))[rpcUnit]:
-		return true, rpcUnit + " was masked before this run"
-	case r.st.Get("rpc_inactive") == "1":
-		return true, rpcUnit + " was not running before this run and was left stopped"
+// A refused TCP connection alone is normal during RPC startup. Only an
+// inactive unit (including an absent one) permits manual confirmation.
+func noSyncSource(res rpcsync.Result) bool {
+	if !res.LocalRefused {
+		return false
 	}
-	return false, ""
+	state, err := systemd.ActiveState(rpcUnit)
+	return err == nil && state == "inactive"
 }
+
+const noSyncMessage = "Cannot verify that this node is in sync: monad-status is not installed and monad-rpc is not running."
 
 func unitList(units []string) string { return strings.Join(units, " ") }

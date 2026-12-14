@@ -25,25 +25,27 @@ Before the cutover begins
   refusal names the file or unit and the command to run.
 - `--resume` looks again at the plan: this node's files against their
   backup, the units, the public IP and the published sequence. A changed IP
-  or a published sequence the record does not exceed asks for a fresh plan.
+  requires a fresh plan. A published sequence at least as high as the
+  prepared one invalidates that plan even if the next lookup fails.
   An unreachable snapshot or IP service is a warning, not a stop.
 - The signer's output is a closed set of fields: a line the tool does not
   write to node.toml stops the run at signing.
 - `--dry-run` fails when the given backup directory lacks a valid backup
   file. `--backup-dir` followed by another flag is refused.
+- When both sync sources are absent, a dry run warns. A live run asks once
+  before cutover, saves approval and shows it in the plan.
 
 After the cutover has begun
-- Finishing never depends on an outside service. A swap interrupted between
-  files, and services started by hand after a failed start, resume to
-  completion with the snapshot and the IP service unreachable.
-- A resume after the files are in place asks before starting the services.
+- A partial swap or a manual start after a failed start can be resumed
+  even when the snapshot or the IP service is unreachable.
+- Resume protects edits to files awaiting replacement. Declining a restart
+  leaves service state unchanged, including services already running.
 - Both keystores must open with the current `KEYSTORE_PASSWORD` before
   anything is placed or started.
-- Key backups are exported once. The export checks the two keys it reads;
-  `node.toml` may be edited once the validator runs here.
-- Exit code 2 means the switch is done and sync is not confirmed yet. When
-  neither `monad-status` nor a running RPC is there to read sync from, the
-  run says so.
+- Every verification checks both keys, even after export. Backups are exported
+  once. Operators can edit `node.toml` once the validator runs here.
+- Resume checks for sync sources again. An approved skip with no source
+  finishes with a warning. Pending sync still returns exit code 2.
 
 Other
 - The confirmation shows `systemctl disable --now` for the old validator:

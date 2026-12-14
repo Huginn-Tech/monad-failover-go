@@ -825,6 +825,27 @@ func TestConfigEditWhileSyncIsPendingDoesNotBlockCompletion(t *testing.T) {
 	expect(t, out, "VALIDATOR PROMOTION COMPLETE")
 }
 
+func TestPendingSyncRechecksKeysAfterExport(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	t.Setenv("MOCK_STATUS_AFTER", "1")
+	t.Setenv("MOCK_STATUS", "syncing")
+	if code, out := h.normalRun(); code != 2 || h.stateValue("backups_exported") != "1" {
+		t.Fatal(out)
+	}
+	os.Unsetenv("MOCK_STATUS_AFTER")
+	os.Unsetenv("MOCK_STATUS")
+	if err := os.WriteFile(h.p.BlsKey, []byte("replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := h.run("", Options{Resume: true})
+	if code != 1 || !h.stateExists() {
+		t.Fatal(out)
+	}
+	expect(t, out, "is not the file this migration placed")
+	reject(t, out, "VALIDATOR PROMOTION COMPLETE", "Key backups exported")
+}
+
 // A key that is not the one this migration placed is never exported, and
 // the message does not send a live validator to the full-node restore.
 func TestReplacedKeyIsNotExported(t *testing.T) {
@@ -1462,7 +1483,7 @@ func TestResumeRechecksPlan(t *testing.T) {
 				want = []string{"monad-execution: masked, and a validator needs it. Run: systemctl unmask monad-execution"}
 			case "sequence":
 				h.ep.Snapshot = testutil.Snapshot(testutil.SnapshotOpts{Seq: "8"})
-				want = []string{"The network now lists sequence 8 for this validator; the prepared record carries 8.", fresh}
+				want = []string{"The network now lists sequence 8 for this validator; the prepared record carries 8.", "The superseded plan was discarded"}
 			case "keys":
 				h.ep.Snapshot = testutil.Snapshot(testutil.SnapshotOpts{BadBLS: true})
 				want = []string{"lists this SECP key with a different BLS key"}
@@ -1941,21 +1962,18 @@ func TestRPCChangingStateStopsBeforeTheCutoverBegins(t *testing.T) {
 	}
 }
 
-// Without monad-status and with the RPC left stopped there is nothing to
-// read sync from: the run says what is missing instead of "pending".
-func TestNoSyncSourceAfterCutoverSaysWhatIsMissing(t *testing.T) {
+// A local RPC can answer even if systemd reports an inactive unit.
+func TestSyncUsesAvailableRPCWithInactiveUnit(t *testing.T) {
 	h := newHarness(t)
 	h.healthyEnv()
 	h.withoutMonadStatus()
 	t.Setenv("MOCK_RPC_DISABLED", "inactive")
 	code, out := h.normalRun()
-	if code != 2 {
+	if code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "Sync not confirmed: monad-status is not installed and monad-rpc was not running before this run and was left stopped.",
-		"Install monad-status (https://docs.monad.xyz/node-ops/general-operations)", "or start monad-rpc, then run: monad-failover --resume",
-		"Key backups exported")
-	reject(t, out, "normal for", "VALIDATOR PROMOTION COMPLETE")
+	expect(t, out, "Node is in-sync", "VALIDATOR PROMOTION COMPLETE")
+	reject(t, out, syncPrompt, "Sync verification skipped")
 }
 
 // A stop that outlives its deadline stops the run before any file is
@@ -2388,6 +2406,12 @@ func TestResumeAfterStartingByHandCompletes(t *testing.T) {
 		t.Fatalf("setup:\n%s", out)
 	}
 	h.mock("systemctl", "start", "monad-bft", "monad-execution", "monad-rpc")
+	if code, out := h.run("n\n", Options{Resume: true}); code != 1 || !h.stateExists() || !systemd.IsActive("monad-bft") {
+		t.Fatal(out)
+	} else {
+		expect(t, out, "Services may already be running", "systemctl status monad-bft")
+		reject(t, out, "units stay masked")
+	}
 	h.ep.Snapshot = testutil.Snapshot(testutil.SnapshotOpts{Seq: "8"})
 	code, out := h.run(resumeStdin, Options{Resume: true, PublicIP: publicIP})
 	if code != 0 || h.stateExists() {

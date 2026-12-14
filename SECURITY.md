@@ -187,9 +187,10 @@ An interrupt (Ctrl-C or SIGTERM) restores the terminal, prints the resume
 command and exits. Nothing is undone: every step records its progress before
 it acts, so the run continues from that record with `--resume`.
 
-`--resume` reads the recorded stage and continues from it: before the mask,
-between renames, after the swap but before the services start, and during final
-verification.
+A saved stage records progress. Check systemd and the journal separately
+to determine whether services started. On an interrupted swap, `--resume`
+checks files still awaiting replacement against the original backup. It stops
+if they changed. Files already placed must match the staged checksums.
 
 ## Reading the Foundation snapshot
 
@@ -204,13 +205,10 @@ outside the range a JSON number carries intact is refused. A conflicting BLS key
 blocks the preparation and removes what was staged. A missing or unusable
 snapshot permits manual input and never blocks a run.
 
-A resume before the cutover begins reads the snapshot again: a published
-sequence the prepared record does not exceed asks for a fresh plan. Once the
-cutover has begun, nothing fetched from outside can stop the run from
-finishing: a half-swapped node that cannot be resumed is the worst outcome,
-and the recorded checksums and the keystore check decide. A resume into an
-unfinished swap still shows a warning above the plan when the network lists a
-sequence the record does not exceed.
+Before cutover, `--resume` invalidates a plan whose sequence is at or below
+the published sequence. A later snapshot outage cannot revive it. Once the
+switch begins, the tool can finish placing files without the snapshot or IP
+service. During an unfinished swap a superseded sequence triggers a warning.
 Operator confirmation cannot establish the remote host's state independently.
 
 ## Services active is not the same as validating
@@ -220,11 +218,18 @@ only if it is installed and was active and unmasked before. Its boot policy is p
 separate question and gets a bounded window of its own. If the
 node has not caught up in that window the run reports the cutover as complete
 with verification pending, keeps the resume state and exits with code 2.
-Before the key backups are exported, the two live keystores must still be the
-files this migration placed; a completed export is not repeated on retries.
-`node.toml` is not checked at that stage: once the validator runs here it is
-the operator's to edit. Without `monad-status` and without a running RPC
-there is nothing to read sync from, and the run says so.
+
+The only sync exception requires explicit approval before cutover. It applies
+when `monad-status` is missing, the RPC unit is absent or inactive and the
+local port refuses connections. Approval is saved for this run. If a source
+becomes available, its result takes precedence. An active RPC that fails to
+answer cannot be skipped. If both sources remain absent, a previously approved
+run finishes with a warning. Without approval it stays pending after cutover.
+
+Final verification checks both live keystores against the files this migration
+placed, even when a previous attempt already exported backups. The export runs
+only once. Operators can edit `node.toml` once the validator runs here.
+
 The monval uptime figure is a 24 hour window keyed on the public key. It does
 not prove that this new server is currently participating. Missing fields or
 an inactive result are advisory and do not prevent key backup export.

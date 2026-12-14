@@ -25,16 +25,30 @@ func (r *Run) freshPlan() []string {
 	}
 }
 
-// checkOriginalFiles makes sure the identity this run would replace is
-// still the one it backed up. Only before the swap: once it has begun the
-// originals are legitimately gone.
+// Before replacing any file, require the backed-up original or, on an
+// interrupted swap, exactly the content this run may already have placed.
 func (r *Run) checkOriginalFiles() error {
-	for _, name := range []string{"id-secp", "id-bls", "node.toml"} {
-		saved := place.FileSHA(filepath.Join(r.backupDir, name))
-		if saved == "" || saved != place.FileSHA(filepath.Join(r.p.ConfigDir, name)) {
-			return ui.Die("This node's "+name+" changed since it was backed up, or the backup in "+r.backupDir+" is unreadable.",
-				r.freshPlan()...)
+	started := r.st.Get("cutover_started") == "1"
+	for _, f := range []struct{ name, stagedSHA string }{
+		{"id-secp", "staged_secp_sha"},
+		{"id-bls", "staged_bls_sha"},
+		{"node.toml", "staged_toml_sha"},
+	} {
+		path := filepath.Join(r.p.ConfigDir, f.name)
+		var live string
+		if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() {
+			live = place.FileSHA(path)
 		}
+		placed := started && live == r.st.Get(f.stagedSHA)
+		if live != "" && (placed || live == place.FileSHA(filepath.Join(r.backupDir, f.name))) {
+			continue
+		}
+		if started {
+			return ui.Die("Cannot match "+path+" to the backup or the confirmed plan. Refusing to overwrite it.",
+				"Do not start services. Compare with "+r.restoreFrom()+" and see docs/recovery.md before resuming.")
+		}
+		return ui.Die("This node's "+f.name+" changed since it was backed up, or the backup in "+r.backupDir+" is unreadable.",
+			r.freshPlan()...)
 	}
 	return nil
 }
@@ -131,8 +145,9 @@ func (r *Run) recheckPlan() error {
 	}
 	seq, err := strconv.ParseUint(r.selfSeq, 10, 64)
 	if err != nil || seq <= res.Seq {
+		r.discardPlan()
 		return ui.Die(fmt.Sprintf("The network now lists sequence %d for this validator; the prepared record carries %s.", res.Seq, r.selfSeq),
-			append([]string{"Peers reject a record that is not higher than the last one they saw."}, r.freshPlan()...)...)
+			"The superseded plan was discarded. Run "+r.opt.Argv0+" again with a higher sequence.")
 	}
 	// Only a reading that passed is recorded, and as a whole.
 	r.snapshotStatus, r.snapshotName, r.snapshotNote, r.foundSeq, r.foundKnown = "found", res.Name, "", res.Seq, true

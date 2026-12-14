@@ -131,10 +131,15 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 		c.Cross(err.Error())
 		fails++
 	} else {
-		switch res := rpcsync.Verify(cfg); res.Verdict {
-		case rpcsync.InSync:
+		res := rpcsync.Verify(cfg)
+		switch {
+		case noSyncSource(res):
+			c.Warn(noSyncMessage)
+			c.Println("  A live run will ask before continuing without the sync check.")
+			warns++
+		case res.Verdict == rpcsync.InSync:
 			c.OK(fmt.Sprintf("in-sync (block difference: %d)", res.Behind))
-		case rpcsync.NotInSync:
+		case res.Verdict == rpcsync.NotInSync:
 			c.Cross("node is not in sync: " + res.Detail)
 			fails++
 		default:

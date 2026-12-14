@@ -18,11 +18,14 @@ package rpcsync
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/s0urledd/monad-failover-go/internal/netinfo"
@@ -40,11 +43,12 @@ const (
 // Result carries the verdict and the numbers behind it. Detail explains a
 // verdict that is not InSync; an in-sync node needs only Behind.
 type Result struct {
-	Verdict   Verdict
-	Detail    string // one line, for the operator
-	LocalHead uint64
-	NetHead   uint64
-	Behind    uint64 // blocks the local head trails the network head, 0 when level or ahead
+	Verdict      Verdict
+	LocalRefused bool   // initial connection to the local RPC was refused
+	Detail       string // one line, for the operator
+	LocalHead    uint64
+	NetHead      uint64
+	Behind       uint64 // blocks the local head trails the network head, 0 when level or ahead
 }
 
 // Config is one check.
@@ -86,7 +90,9 @@ func Verify(c Config) Result {
 
 	chain, err := cl.chainID(c.Local)
 	if err != nil {
-		return Result{Verdict: Unverified, Detail: "local RPC did not answer eth_chainId (" + err.Error() + "); the RPC answers only once state sync is done"}
+		var request *url.Error
+		refused := errors.As(err, &request) && request.URL == c.Local && errors.Is(err, syscall.ECONNREFUSED)
+		return Result{Verdict: Unverified, LocalRefused: refused, Detail: "local RPC did not answer eth_chainId (" + err.Error() + "); the RPC answers only once state sync is done"}
 	}
 	if chain != c.ChainID {
 		return Result{Verdict: NotInSync, Detail: fmt.Sprintf("local RPC is on chain %d, expected %d", chain, c.ChainID)}

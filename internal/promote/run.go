@@ -65,6 +65,7 @@ type Run struct {
 	foundSeq      uint64
 	foundKnown    bool
 	verifyPending bool
+	syncSkipped   bool     // actual outcome of the latest check
 	pendingWhy    []string // what is missing, when sync cannot be confirmed at all
 	cachedIP      string
 	detectedIP    string // what the host reports, for comparison with --public-ip
@@ -201,7 +202,7 @@ func (r *Run) Promote() error {
 		case err != nil:
 			return err
 		default:
-			r.c.OK(fmt.Sprintf("Resuming from step %d", res.LastStep+1))
+			r.c.OK(fmt.Sprintf("Resuming from step %d", min(res.LastStep+1, PhasesTotal)))
 			r.noteIgnoredFlags(res.LastStep)
 			r.network, r.newSeq = res.Network, res.NewSeq
 			r.secpPub, r.blsPub = res.SecpPub, res.BlsPub
@@ -218,15 +219,22 @@ func (r *Run) Promote() error {
 		}
 	}
 
-	// A resume can be hours old. While the cutover has not begun, the node's
-	// health is worth re-reading rather than trusting the earlier result.
-	if r.opt.Resume && r.st.Get("cutover_started") != "1" {
-		if err := r.checkSync(); err != nil {
+	// Consent belongs to a single migration. An interruption before step
+	// one was saved must not authorize the next fresh run.
+	if !r.opt.Resume && r.st.Get("sync_skipped") == "1" {
+		if err := r.st.Set("sync_skipped", ""); err != nil {
 			return err
 		}
 	}
-
-	if r.st.Get("cutover_started") != "1" {
+	if r.st.Get("cutover_started") == "1" {
+		r.syncSkipped = r.st.Get("sync_skipped") == "1"
+	} else {
+		// Before cutover, recheck a resumed plan against current sync sources.
+		if r.opt.Resume {
+			if err := r.checkSync(); err != nil {
+				return err
+			}
+		}
 		if _, err := record.Inspect(r.p.NodeToml); err != nil {
 			return ui.Die(err.Error(), "Nothing has been changed.")
 		}
@@ -299,10 +307,9 @@ func (r *Run) Promote() error {
 		}
 	}
 
-	if r.todo(8) {
-		if err := r.verify(); err != nil {
-			return err
-		}
+	// A crash can leave step 8 recorded before finish clears the state.
+	if err := r.verify(); err != nil {
+		return err
 	}
 
 	return r.finish()
@@ -355,13 +362,26 @@ func (r *Run) checkSync() error {
 		return ui.Die("Node is " + status + ". Must be fully synced before promotion.")
 	}
 	// Without monad-status the node's own RPC is compared with the public
-	// RPCs of its network. Nothing is asked of the operator: a node that
-	// cannot be compared is not assumed to be in sync.
+	// RPCs of its network. Only a confirmed absence permits opting out.
 	cfg, err := rpcSyncConfig(r.p, r.network)
 	if err != nil {
 		return err
 	}
 	res := rpcsync.Verify(cfg)
+	if noSyncSource(res) {
+		r.c.Warn(noSyncMessage)
+		if r.st.Get("sync_skipped") != "1" {
+			r.c.Println("  A node that is behind misses rounds until it catches up.")
+			if !r.c.ConfirmYN("Continue without the sync check?") {
+				return ui.Die("Sync check required. Start monad-rpc or install monad-status before retrying.")
+			}
+			if err := r.st.Set("sync_skipped", "1"); err != nil {
+				return err
+			}
+		}
+		r.syncSkipped = true
+		return nil
+	}
 	switch res.Verdict {
 	case rpcsync.InSync:
 		r.c.OK(fmt.Sprintf("Node: in-sync (block difference: %d)", res.Behind))

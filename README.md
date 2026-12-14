@@ -35,7 +35,8 @@ Do not use any version on a mainnet validator before 1.0.
   systemctl disable --now monad-bft monad-execution monad-rpc
   ```
 
-  A server you cannot reach is not proof that it is stopped.
+  Omit `monad-rpc` if it is not installed. A server you cannot reach is not
+  proof that it is stopped.
 
 ## Install
 
@@ -44,7 +45,7 @@ installed:
 
 ```bash
 curl -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.4-rc.1/monad-failover &&
-echo "48a881a00bcadf748bd2b0c6f41033a788300792156c1431fee57957751895d1  monad-failover" | sha256sum -c - &&
+echo "bda487f1f0e79f3eb0a510c11f896a39270a14f92e28730fbc3ae75ed91bbdc7  monad-failover" | sha256sum -c - &&
 install -m 755 monad-failover /usr/local/bin/monad-failover
 ```
 
@@ -75,7 +76,7 @@ monad-failover --dry-run --backup-dir /path/to/validator-backups
 monad-failover
 ```
 
-The answers can be given up front; the plan is still shown and confirmed:
+You can provide the migration details up front. The tool still asks you to confirm the plan.
 
 ```bash
 monad-failover --backup-dir /path/to/validator-backups \
@@ -98,13 +99,26 @@ keys from the Foundation's validator data and suggests the next one. Use a
 number higher than every sequence this validator has used, even if that is
 above the suggestion. If the data cannot be read, enter the number yourself.
 
+### Sync check
+
+A dry run warns when `monad-status` is missing, `monad-rpc` is absent or
+inactive and the local RPC port refuses connections.
+Only then does a migration ask whether to continue without checking sync.
+The tool asks once. Pressing Enter or ending input stops the run. A node
+that is behind misses rounds until it catches up.
+
+The plan shows your choice. Each `--resume` checks for a source again and
+uses it if available. There is no override for an unresponsive running RPC,
+a wrong network, a stalled head or a node behind the network. After the
+switch there is no new sync prompt.
+
 ## What the run does
 
 1. **Prepares, without touching the running node.** Backs up this node's own
    identity, imports the validator keys into a root-only staging directory,
    writes the validator settings to a copy of `node.toml` and signs the name
    record.
-2. **Shows the plan and asks once.** Host, public IP, both public keys, what
+2. **Shows the plan for confirmation.** Host, public IP, both public keys, what
    the Foundation lists for them, sequence, beneficiary and node name, each
    with where it came from. Answering no removes everything it prepared.
 3. **Switches.** Stops the services, places the keys and config, checks them
@@ -120,7 +134,7 @@ to.
 
 | Exit code | Meaning |
 |---|---|
-| `0` | Done: services running and in sync |
+| `0` | Migration complete. Sync was verified or explicitly skipped with a warning. Check participation independently. |
 | `1` | Stopped. The last lines say why and give the next command |
 | `2` | The switch is done and the services run, but sync is not confirmed yet. Run `--resume` again later |
 
@@ -151,7 +165,7 @@ finish.
 | `node.toml` endpoint | `self_address = "IP:8000"`, or `self_address = "IP"` with `self_tcp_port = 8000`; `self_auth_port = 8001` |
 | Not supported | Custom P2P ports, direct UDP, encrypted TCP, key files that are symlinks |
 | `monad-rpc` | Optional. Left as found: not installed, masked or stopped stays that way |
-| Sync check | `monad-status` if installed; otherwise this node's RPC on port 8080 compared with the Foundation's public RPCs. A node without both cannot be checked |
+| Sync check | `monad-status` if installed; otherwise this node's RPC on port 8080 compared with the Foundation's public RPCs. See [Sync check](#sync-check) for the manual exception |
 
 A validator the Foundation lists with a different BLS key than the one in
 your backup stops the preparation: the two backup files almost certainly
