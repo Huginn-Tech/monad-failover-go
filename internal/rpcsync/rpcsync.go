@@ -5,7 +5,7 @@
 // unconditionally, so a node still catching up looks synced. What can be
 // established over RPC is that the node answers on the right chain, that
 // its head is close to the heads the public Foundation RPCs report, and
-// that its head moves between two readings. All three must hold. A node
+// that both the local head and at least one reference advance. A node
 // that cannot be reached, or a network that cannot be compared against,
 // is "unverified", never "in sync".
 //
@@ -18,11 +18,14 @@ package rpcsync
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/s0urledd/monad-failover-go/internal/netinfo"
@@ -40,11 +43,12 @@ const (
 // Result carries the verdict and the numbers behind it. Detail explains a
 // verdict that is not InSync; an in-sync node needs only Behind.
 type Result struct {
-	Verdict   Verdict
-	Detail    string // one line, for the operator
-	LocalHead uint64
-	NetHead   uint64
-	Behind    uint64 // blocks the local head trails the network head, 0 when level or ahead
+	Verdict      Verdict
+	LocalRefused bool   // initial connection to the local RPC was refused
+	Detail       string // one line, for the operator
+	LocalHead    uint64
+	NetHead      uint64
+	Behind       uint64 // blocks the local head trails the network head, 0 when level or ahead
 }
 
 // Config is one check.
@@ -86,7 +90,9 @@ func Verify(c Config) Result {
 
 	chain, err := cl.chainID(c.Local)
 	if err != nil {
-		return Result{Verdict: Unverified, Detail: "local RPC did not answer eth_chainId (" + err.Error() + "); the RPC answers only once state sync is done"}
+		var request *url.Error
+		refused := errors.As(err, &request) && request.URL == c.Local && errors.Is(err, syscall.ECONNREFUSED)
+		return Result{Verdict: Unverified, LocalRefused: refused, Detail: "local RPC did not answer eth_chainId (" + err.Error() + "); the RPC answers only once state sync is done"}
 	}
 	if chain != c.ChainID {
 		return Result{Verdict: NotInSync, Detail: fmt.Sprintf("local RPC is on chain %d, expected %d", chain, c.ChainID)}
@@ -103,24 +109,33 @@ func Verify(c Config) Result {
 	// The second round only reads heads, and the local head last: see the
 	// package comment.
 	usable := cl.usableReferences(c.References, c.ChainID)
-	refs := cl.heads(usable)
+	// Compare each reference to itself. A missing second sample cannot
+	// establish progress, even when another reference has a higher head.
+	before := make(map[string]uint64)
+	for _, u := range usable {
+		if h, err := cl.head(u); err == nil {
+			before[u] = h
+		}
+	}
 	c.Sleep(c.Interval)
-	if refs2 := cl.heads(usable); len(refs2) > 0 {
-		refs = refs2
+	var net uint64
+	advanced := false
+	for u, prev := range before {
+		if h, err := cl.head(u); err == nil {
+			net = max(net, h)
+			advanced = advanced || h > prev
+		}
 	}
 	second, err := cl.head(c.Local)
 	if err != nil {
 		return Result{Verdict: Unverified, Detail: "local RPC stopped answering eth_blockNumber (" + err.Error() + ")"}
 	}
-	if len(refs) == 0 {
+	if len(before) == 0 {
 		return Result{Verdict: Unverified, LocalHead: second,
 			Detail: "no public RPC of this network could be reached to compare against (" + strings.Join(c.References, ", ") + ")"}
 	}
-	net := uint64(0)
-	for _, h := range refs {
-		if h > net {
-			net = h
-		}
+	if !advanced {
+		return Result{Verdict: Unverified, LocalHead: second, NetHead: net, Detail: "no public RPC advanced across both readings"}
 	}
 	res := Result{LocalHead: second, NetHead: net}
 	switch {
@@ -223,17 +238,6 @@ func (c *client) usableReferences(refs []string, chain uint64) []string {
 		}
 	}
 	return out
-}
-
-// heads reads the head of every reference that answers.
-func (c *client) heads(refs []string) []uint64 {
-	var heads []uint64
-	for _, u := range refs {
-		if h, err := c.head(u); err == nil {
-			heads = append(heads, h)
-		}
-	}
-	return heads
 }
 
 // ChainID is the chain id of a network name, 0 when unknown.

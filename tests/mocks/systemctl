@@ -42,6 +42,10 @@ case "${1:-}" in
       echo "${MOCK_UNIT_DIR:-/lib/systemd/system}/$unit.service"
       exit 0
     fi
+    if [[ " ${MOCK_MISSING_UNIT:-} " == *" $unit "* ]]; then echo inactive; exit 0; fi
+    if [[ "$unit" == monad-rpc && "${MOCK_RPC_DISABLED:-}" == inactive ]]; then echo inactive; exit 0; fi
+    # MOCK_RPC_STATE reports monad-rpc in any ActiveState, e.g. activating.
+    if [[ "$unit" == monad-rpc && -n "${MOCK_RPC_STATE:-}" ]]; then echo "$MOCK_RPC_STATE"; exit 0; fi
     [[ -f "$MARKER" ]] && echo active || echo inactive
     exit 0 ;;
   mask)
@@ -58,6 +62,7 @@ case "${1:-}" in
     for u in "$@"; do
       [[ "$u" == --* ]] && continue
       if [[ -f "$MASKDIR/$u" ]]; then echo masked; exit 0; fi
+      if [[ "$u" == monad-rpc && -n "${MOCK_RPC_DISABLED:-}" ]]; then echo disabled; exit 1; fi
       echo enabled; exit 0
     done
     exit 1 ;;

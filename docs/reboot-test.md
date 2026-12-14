@@ -28,7 +28,9 @@ needs a throwaway VM. Do not run it on a machine holding real validator keys.
 
 1. Start a live run and answer the preparation prompts. Stop at the
    plan confirmation without answering it yet.
-2. Before confirming the plan, open a second shell and confirm the units are enabled:
+2. Before confirming the plan, open a second shell and confirm the units are enabled.
+   Since Monad 0.17.0 `monad-rpc` is optional; leave it out of these commands
+   if it is not installed or is disabled on this node:
 
    ```bash
    systemctl is-enabled monad-bft monad-execution monad-rpc

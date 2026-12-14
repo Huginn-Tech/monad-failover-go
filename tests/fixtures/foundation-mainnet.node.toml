@@ -1,5 +1,5 @@
 # Foundation reference node.toml for mainnet (bucket.monadinfra.com/config/mainnet/latest),
-# structure kept as published; bootstrap peer addresses, keys and signatures
+# as published on 2026-12-11; bootstrap peer addresses, keys and signatures
 # replaced with documentation values.
 #########################################################
 # Node-specific configuration
@@ -21,7 +21,8 @@ statesync_max_concurrent_requests = 5
 chain_id = 143
 
 [peer_discovery]
-self_address = "<IP>:<PORT>"               # IP Address and Port
+self_address = "<IP>"                      # IP Address and Port
+self_tcp_port = 8000
 self_auth_port = 8001
 self_record_seq_num = 0                    # Should be 0 initially
 self_name_record_sig = "<NAME_RECORD_SIG>" # Name Record Signature
@@ -50,7 +51,7 @@ invite_accept_heartbeat_ms = 10000
 
 [network]
 bind_address_host = "0.0.0.0"
-bind_address_port = 8000
+bind_address_tcp_port = 8000
 authenticated_bind_address_port = 8001
 max_rtt_ms = 300
 max_mbps = 1000
@@ -74,7 +75,7 @@ init_peers = []
 
 # mf-mainnet-bootstrap-fn-lsn-fra-006
 [[bootstrap.peers]]
-address = "203.0.113.2:8000"
+address = "203.0.113.1:8000"
 record_seq_num = 1
 name_record_sig = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
 secp256k1_pubkey = "02abababababababababababababababababababababababababababababababab"
@@ -82,7 +83,7 @@ auth_port = 8001
 
 # mf-mainnet-bootstrap-fn-lsn-jfk-013
 [[bootstrap.peers]]
-address = "203.0.113.3:8000"
+address = "203.0.113.2:8000"
 record_seq_num = 1
 name_record_sig = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
 secp256k1_pubkey = "02abababababababababababababababababababababababababababababababab"
@@ -90,7 +91,7 @@ auth_port = 8001
 
 # mf-mainnet-bootstrap-fn-lsn-sgp-005
 [[bootstrap.peers]]
-address = "203.0.113.4:8000"
+address = "203.0.113.3:8000"
 record_seq_num = 1
 name_record_sig = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
 secp256k1_pubkey = "02abababababababababababababababababababababababababababababababab"
@@ -98,7 +99,7 @@ auth_port = 8001
 
 # mf-mainnet-bootstrap-fn-tsw-ams-001
 [[bootstrap.peers]]
-address = "203.0.113.5:8000"
+address = "203.0.113.4:8000"
 record_seq_num = 1
 name_record_sig = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
 secp256k1_pubkey = "02abababababababababababababababababababababababababababababababab"
@@ -106,7 +107,7 @@ auth_port = 8001
 
 # mf-mainnet-bootstrap-fn-tsw-pit-004
 [[bootstrap.peers]]
-address = "203.0.113.6:8000"
+address = "203.0.113.5:8000"
 record_seq_num = 1
 name_record_sig = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
 secp256k1_pubkey = "02abababababababababababababababababababababababababababababababab"
@@ -114,7 +115,7 @@ auth_port = 8001
 
 # mf-mainnet-bootstrap-fn-tsw-tyo-004
 [[bootstrap.peers]]
-address = "203.0.113.7:8000"
+address = "203.0.113.6:8000"
 record_seq_num = 1
 name_record_sig = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
 secp256k1_pubkey = "02abababababababababababababababababababababababababababababababab"
@@ -122,7 +123,7 @@ auth_port = 8001
 
 # cl-sgp-007
 [[bootstrap.peers]]
-address = "203.0.113.8:8000"
+address = "203.0.113.7:8000"
 record_seq_num = 1
 name_record_sig = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
 secp256k1_pubkey = "02abababababababababababababababababababababababababababababababab"
@@ -130,7 +131,7 @@ auth_port = 8001
 
 # cl-swe-015
 [[bootstrap.peers]]
-address = "203.0.113.9:8000"
+address = "203.0.113.8:8000"
 record_seq_num = 1
 name_record_sig = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
 secp256k1_pubkey = "02abababababababababababababababababababababababababababababababab"

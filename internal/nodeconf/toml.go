@@ -225,7 +225,13 @@ func SanitizePlaceholders(file string) error {
 	for i, line := range lines {
 		switch {
 		case phAddrRe.MatchString(line):
-			lines[i] = `self_address = "0.0.0.0:8000"`
+			// Keep the layout the placeholder had: "<IP>" belongs to the
+			// split layout (self_tcp_port holds the port), "<IP>:<PORT>" to
+			// the combined one. Mixing them would be refused on a resume.
+			lines[i] = `self_address = "0.0.0.0"`
+			if parts := strings.Split(line, `"`); len(parts) >= 2 && strings.Contains(parts[1], ":") {
+				lines[i] = `self_address = "0.0.0.0:8000"`
+			}
 			changed = true
 		case phSeqRe.MatchString(line):
 			lines[i] = `self_record_seq_num = 0`

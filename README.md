@@ -1,93 +1,82 @@
 # monad-failover
 
-[![ci](https://github.com/s0urledd/monad-failover-go/actions/workflows/ci.yml/badge.svg)](https://github.com/s0urledd/monad-failover-go/actions/workflows/ci.yml)
+[![ci](https://github.com/Huginn-Tech/monad-failover-go/actions/workflows/ci.yml/badge.svg)](https://github.com/Huginn-Tech/monad-failover-go/actions/workflows/ci.yml)
 [![go](https://img.shields.io/badge/Go-00ADD8?logo=go&logoColor=white)](go.mod)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Promotes a synced Monad full node to a validator, following the official
-[node migration](https://docs.monad.xyz/node-ops/node-recovery/node-migration) procedure.
-Use it for a planned migration or recovery when the old server is unavailable.
-It runs on the target full node using your validator key backups, with no
-connection to the old server required.
+Moves a Monad validator onto a synced full node, following the official
+[node migration](https://docs.monad.xyz/node-ops/node-recovery/node-migration)
+procedure. Use it for a planned move or when the old server is gone. It runs
+on the target node and needs only your validator key backups, not the old
+server.
 
-0.4.3 is under validation on testnet. Do not use it on a mainnet validator
-before 1.0.
+| Release | For | Download |
+|---|---|---|
+| `0.4.4-rc.1` | Monad 0.16.7 and 0.17.0. Testnet candidate: not yet proven on a live network | [v0.4.4-rc.1](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.4-rc.1) |
+| `0.4.2` | Monad 0.16.x | [v0.4.2](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.2) |
 
-## How it works
+All versions are on the [releases page](https://github.com/Huginn-Tech/monad-failover-go/releases).
+Do not use any version on a mainnet validator before 1.0.
 
-1. With your synced full node and validator backups ready, the tool backs up
-   the target's identity and imports the validator keys into protected staging.
-   It takes the beneficiary, node name and sequence number from flags or
-   prompts, signs the name record and checks the staged config. The full node
-   keeps running.
-2. Preparation and signing are complete before the switch. The tool shows the
-   plan: host, public IP, both public keys, what the Foundation snapshot knows
-   about them, sequence, beneficiary and node name, each with where it came
-   from. Stop the old validator (or ensure it is offline), then confirm the plan
-   to begin cutover. Rejecting the plan removes the staged files and the run
-   state; nothing on the node has changed.
-3. The tool rechecks the prepared files, masks and stops the target services,
-   places the validator keys and config, verifies the placed files, and starts
-   the services. It then checks service health and sync and exports fresh key
-   backups. Pending sync is reported explicitly.
+## Before you start
 
-## What you need
+- **A synced full node** with the standard Monad setup and `KEYSTORE_PASSWORD`
+  set in `/home/monad/.env`.
+- **Your validator's `secp-backup` and `bls-backup`**: the text backups that
+  hold the secret IKM, not the encrypted `id-secp` / `id-bls` keystores. Put
+  them in a private directory of their own on the target (directory `700`,
+  files `600`), not in `/opt/monad/backup`, which holds this node's own
+  backups. They are unencrypted secrets; keep copies off the server.
+- **The validator's beneficiary address, `node_name` and both public keys**,
+  to compare against the plan the tool shows.
+- **The old validator stopped, and unable to start again.** On the old server:
 
-- A synced full node with the standard Monad setup and `KEYSTORE_PASSWORD`
-  set in `/home/monad/.env`. Sync is read from `monad-status`; without it,
-  the node's RPC on port 8080 is compared with the Foundation's public RPCs
-  of the network, which must both be reachable.
-- Your validator's `secp-backup` and `bls-backup`: the text backups containing
-  the secret IKM, not the encrypted `id-secp` / `id-bls` keystores.
-  Place them in a private directory of their own on the target (directory
-  `700`, files `600`). Not `/opt/monad/backup`: that holds this node's own
-  backups, and the tool never writes there.
-  These are unencrypted secrets; keep off-server copies. Hidden manual IKM
-  entry is also available.
-- The validator's SECP and BLS public keys to compare against the plan.
-- Its beneficiary address and `node_name`, from your saved validator config.
-  A blank beneficiary keeps the target's existing address; the plan shows it as kept.
+  ```bash
+  systemctl disable --now monad-bft monad-execution monad-rpc
+  ```
 
-The Foundation snapshot suggests a sequence when it has a matching record.
-Use a number higher than every sequence this identity has used, even if that
-exceeds the suggestion. Without a usable record, enter the number yourself.
+  Omit `monad-rpc` if it is not installed. A server you cannot reach is not
+  proof that it is stopped.
 
 ## Install
 
-On the target full node, as root. The checksum is verified before the
-binary is installed:
+On the target node, as root. The checksum is verified before the binary is
+installed:
 
 ```bash
-curl -fsSLO https://github.com/s0urledd/monad-failover-go/releases/download/v0.4.3/monad-failover &&
-echo "a0d5f3bb0bd602c0ee75aad361c7c0431821dc3a60ff487ae56c1cc9ba6f833f  monad-failover" | sha256sum -c - &&
+curl -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.4-rc.1/monad-failover &&
+echo "426911a221b6b70649427c7eeab414b700a924103461df7330603e166109eb44  monad-failover" | sha256sum -c - &&
 install -m 755 monad-failover /usr/local/bin/monad-failover
 ```
 
-To build from source, install Go 1.24.7 or later and run:
+<details>
+<summary>Build from source instead</summary>
+
+With Go 1.24.7 on Linux. The build is reproducible: it gives the same
+checksum as the release binary.
 
 ```bash
-git clone https://github.com/s0urledd/monad-failover-go
-cd monad-failover-go && git checkout v0.4.3
-CGO_ENABLED=0 go build -o monad-failover ./cmd/monad-failover
+git clone https://github.com/Huginn-Tech/monad-failover-go &&
+cd monad-failover-go && git checkout v0.4.4-rc.1 &&
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o monad-failover ./cmd/monad-failover &&
+sha256sum monad-failover &&
 install -m 755 monad-failover /usr/local/bin/monad-failover
 ```
 
-The binary is static. It calls `systemctl`, `monad-keystore`,
-`monad-sign-name-record` and, when installed, `monad-status`.
+</details>
 
 ## Run
 
 ```bash
-# Check the node and the backup files. Nothing is changed.
+# 1. Check the node and the backup files. Nothing is changed.
 monad-failover --dry-run --backup-dir /path/to/validator-backups
 
-# Migrate. Asks where the backups are, for the beneficiary, node name and
-# sequence number, then shows the plan. Stop the old validator before
-# confirming the plan to begin cutover.
+# 2. Migrate. Asks for the backup directory, beneficiary, node name and
+#    sequence number, then shows the plan and waits for your answer.
 monad-failover
 ```
 
-The answers can be given up front. The same plan confirmation is still required:
+You can provide the migration details up front. The tool still asks you to confirm the plan.
 
 ```bash
 monad-failover --backup-dir /path/to/validator-backups \
@@ -97,49 +86,110 @@ monad-failover --backup-dir /path/to/validator-backups \
 | Flag | Effect |
 |---|---|
 | `--dry-run` | Checks only; nothing is changed |
-| `--backup-dir PATH` | Directory holding the validator's two backup files. The run asks for it if omitted |
-| `--beneficiary 0xADDRESS` | Beneficiary address |
+| `--backup-dir PATH` | Directory holding the validator's two backup files. Asked for if omitted |
+| `--beneficiary 0xADDRESS` | Beneficiary address. Blank keeps the one already in this node's config |
 | `--node-name NAME` | `node_name` taken over from the old validator |
-| `--seq N` | Name record sequence, higher than any this identity has used |
-| `--public-ip IP` | Only when detection fails or is wrong: use this IPv4 in the name record |
+| `--seq N` | Name record sequence: higher than any this validator has used |
+| `--public-ip IP` | Only when detection fails or is wrong: the IPv4 peers reach this node at |
 | `--resume` | Continue an interrupted run |
 | `--version` | Print the tool version |
 
-## If a run is interrupted
+**The sequence number.** The tool reads the last published sequence for your
+keys from the Foundation's validator data and suggests the next one. Use a
+number higher than every sequence this validator has used, even if that is
+above the suggestion. If the data cannot be read, enter the number yourself.
 
-Run `monad-failover --resume`, including after a partial cutover. Do not start
-a fresh migration over an unfinished swap. Logs are in `/var/lib/monad-failover/logs/`.
+### Sync check
 
-The saved `/var/lib/monad-failover/backup/failover-<timestamp>/` restores this server's
-original full-node identity. It does not move the validator back to the old
-server. See [recovery](docs/recovery.md) if resume cannot finish.
+The tool accepts `monad-status` reporting `in-sync` with a block difference
+from −50 through 9. An explicit negative status, `n/a` or a difference of
+10 or more blocks stops promotion. If the script is missing, fails to run,
+times out or returns an implausibly negative or incomplete reading, the tool
+checks the local RPC against public references.
 
-## Compatibility and operator notes
+A dry run warns when that fallback finds both an inactive or absent
+`monad-rpc` unit and a local port that refuses connections.
+Only then does a migration ask whether to continue without checking sync.
+The tool asks once. Pressing Enter or ending input stops the run. A node
+that is behind misses rounds until it catches up.
 
-Maintained to track Monad updates. Validated with Monad 0.16.x; the signer's
-`--ip`, `--tcp-port` and `--udp-port` flags (0.16 and later) are required.
-The tool targets standard P2P ports: TCP/UDP `8000` and authenticated UDP
-`8001`. Custom P2P ports are not supported.
+The plan shows your choice. Each `--resume` checks for a source again and
+uses it if available. There is no override for an unresponsive running RPC,
+a wrong network, a stalled head or a node behind the network. After the
+switch there is no new sync prompt.
 
-- Block public access to RPC and metrics ports (8080, 8081, 9143, etc.).
-  Allow trusted sources only.
-- Configure [VDP metrics](https://docs.monad.xyz/node-ops/validator-delegation-program)
-  on the target and check its firewall.
-- Update downstream peers with the new name record. Transfer any custom
-  dedicated-full-node configuration separately; the tool edits the target's config.
-- The old server must not run with the validator identity again. When it
-  returns as a full node, give it its own `node_name`; the official
+## What the run does
+
+1. **Prepares, without touching the running node.** Backs up this node's own
+   identity, imports the validator keys into a root-only staging directory,
+   writes the validator settings to a copy of `node.toml` and signs the name
+   record.
+2. **Shows the plan for confirmation.** Host, public IP, both public keys, what
+   the Foundation lists for them, sequence, beneficiary and node name, each
+   with where it came from. Answering no removes everything it prepared.
+3. **Switches.** Stops the services, places the keys and config, checks them
+   and starts the services as the validator. Then it checks service health
+   and sync and writes fresh key backups.
+
+## If the run stops
+
+Run `monad-failover --resume`. It continues from where the run stopped,
+including from the middle of the switch. Do not start a second migration over
+an unfinished one, and do not start the services by hand unless the tool says
+to.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Migration complete. Sync was verified or explicitly skipped with a warning. Check participation independently. |
+| `1` | Stopped. The last lines say why and give the next command |
+| `2` | The switch is done and the services run, but sync is not confirmed yet. Run `--resume` again later |
+
+Logs are in `/var/lib/monad-failover/logs/`. This node's previous identity is
+saved under `/var/lib/monad-failover/backup/failover-<time>-<id>/`.
+[docs/recovery.md](docs/recovery.md) covers what to do when `--resume` cannot
+finish.
+
+## After the migration
+
+- Copy `/var/lib/monad-failover/backup/secp-backup` and `bls-backup` off the
+  server. They are unencrypted secrets.
+- The old server must never run with the validator keys again. When it comes
+  back as a full node, give it its own keys and `node_name`. The official
   [restoration procedure](https://docs.monad.xyz/node-ops/node-recovery/node-migration#restoring-the-original-validator)
   covers moving the validator back.
+- Add any dedicated full node settings from the old validator's `node.toml`
+  to this node, and give downstream peers the new name record.
+- Keep RPC and metrics ports (8080, 8081, 9143 and the like) closed to the
+  public, and make sure [VDP metrics](https://docs.monad.xyz/node-ops/validator-delegation-program)
+  reach the Foundation from this server.
 
-[SECURITY.md](SECURITY.md) explains key handling and external requests, including
-the optional monval uptime lookup operated by Huginn.
+## Compatibility
 
-## Uninstall
+| | Supported |
+|---|---|
+| Monad | 0.16.7 and 0.17.0. The name record is still signed by hand in both |
+| `node.toml` endpoint | `self_address = "IP:8000"`, or `self_address = "IP"` with `self_tcp_port = 8000`; `self_auth_port = 8001` |
+| Not supported | Custom P2P ports, direct UDP, encrypted TCP, key files that are symlinks |
+| `monad-rpc` | Optional. Left as found: not installed, masked or stopped stays that way |
+| Sync check | `monad-status` with local RPC fallback on port 8080. See [Sync check](#sync-check) for the manual exception |
 
-After verification, `sudo rm -- /usr/local/bin/monad-failover` removes the tool.
-Everything it wrote is under `/var/lib/monad-failover/`: the run state, logs,
-the identity backup and the re-exported key backups. Copy the key backups
-off-server before removing that directory.
+A validator the Foundation lists with a different BLS key than the one in
+your backup stops the preparation: the two backup files almost certainly
+belong to different validators.
+
+The binary is static. It calls `systemctl`, `monad-keystore`,
+`monad-sign-name-record` and, when installed, `monad-status`.
+
+## More
+
+- [SECURITY.md](SECURITY.md): how keys are handled, what is written where,
+  and every outside request the tool makes.
+- [CHANGELOG.md](CHANGELOG.md): what changed in each version.
+- [docs/testnet-017.md](docs/testnet-017.md): the test run this candidate
+  still has to pass on testnet.
+
+To remove the tool: `rm -- /usr/local/bin/monad-failover`. Everything it wrote
+is under `/var/lib/monad-failover/`; copy the key backups off the server
+before removing that directory.
 
 [MIT licensed](LICENSE).

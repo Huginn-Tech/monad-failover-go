@@ -8,19 +8,21 @@ modules; every import is from the Go standard library. Concretely, it:
 
 - reads `KEYSTORE_PASSWORD` from `/home/monad/.env` (by parsing the one line, not
   by executing the file) and reads your `secp-backup` / `bls-backup` files
-- writes only under `/home/monad/monad-bft/config` and its own root-only
-  directory `/var/lib/monad-failover` (resume state, staging, the identity
-  backup, the re-exported key backups and the run logs)
+- writes only under `/home/monad/monad-bft/config`, to
+  `/home/monad/pubkey-secp-bls` (the public-key listing of the install guide)
+  and under its own root-only directory `/var/lib/monad-failover` (resume
+  state, staging, the identity backup, the re-exported key backups and the
+  run logs)
 - manages only the `monad-bft`, `monad-execution` and `monad-rpc` systemd units
 - runs `monad-keystore`, `monad-sign-name-record`, `monad-status` and
   `systemctl` with argument vectors, never through a shell
 - makes four kinds of outbound requests: `ifconfig.me/ip`, then
   `api.ipify.org`, then `icanhazip.com` (HTTPS, the first valid answer wins)
-  to detect the server's public IPv4 (bypassed with `--public-ip`); Monad Foundation's
+  to detect the server's public IPv4 (compared with an explicit `--public-ip`); Monad Foundation's
   validator snapshot (`bucket.monadinfra.com/validator-data/<network>.json`,
   HTTPS) to read the last published name record sequence for your key, which
-  is used only to suggest a number you can override; when `monad-status` is
-  not installed, JSON-RPC calls (`eth_chainId`, `eth_blockNumber`,
+  sets a lower bound for the new sequence; when `monad-status` is
+  missing or fails to provide a usable reading, JSON-RPC calls (`eth_chainId`, `eth_blockNumber`,
   `eth_syncing`) to this node's own RPC on `127.0.0.1:8080` and to the
   Foundation's public RPCs of the network (`rpc.monad.xyz`,
   `rpc-mainnet.monadinfra.com`, `testnet-rpc.monad.xyz`,
@@ -28,8 +30,8 @@ modules; every import is from the Go standard library. Concretely, it:
   API (`validator-api.huginn.tech`, operated by Huginn) after cutover for a
   historical view of the validator identity. The lookup includes its public SECP key in
   the URL. As with any HTTPS request, the endpoint also sees the caller's IP.
-  Snapshot and uptime failures do not block migration; failed IP detection
-  requires an explicit `--public-ip` before signing can continue
+  An unreachable snapshot never blocks a run. When IP detection fails before
+  signing, the run asks for the address (`--public-ip` gives it up front)
 - reads `/proc/net/tcp` and `/proc/net/tcp6` in the dry run to report RPC
   ports listening on non-loopback addresses
 
@@ -118,9 +120,10 @@ grounds. On startup the tool:
 - refuses, rather than silently migrating, any state left by an older version
   under `/home/monad/.monad-failover`: that path is writable by the `monad`
   account, so it is treated as untrusted and left in place for you to inspect;
-- refuses the test-only overrides `MF_STATE_DIR`, `MF_IP_URL` and
-  `MF_UPTIME_API_BASE` in a live (root) run instead of ignoring them, so a
-  stray variable can never be assumed honoured.
+- refuses the test-only overrides `MF_STATE_DIR`, `MF_IP_URL`,
+  `MF_UPTIME_API_BASE`, `MF_RPC_LOCAL_URL` and `MF_RPC_REFERENCE_URLS` in a
+  live (root) run instead of ignoring them, so a stray variable can never be
+  assumed honoured.
 
 Do not remove resume state just to bypass a refusal. If it cannot safely be
 resumed, follow [manual recovery](docs/recovery.md) before starting a fresh run.
@@ -184,9 +187,10 @@ An interrupt (Ctrl-C or SIGTERM) restores the terminal, prints the resume
 command and exits. Nothing is undone: every step records its progress before
 it acts, so the run continues from that record with `--resume`.
 
-`--resume` reads the recorded stage and continues from it: before the mask,
-between renames, after the swap but before the services start, and during final
-verification.
+A saved stage records progress. Check systemd and the journal separately
+to determine whether services started. On an interrupted swap, `--resume`
+checks files still awaiting replacement against the original backup. It stops
+if they changed. Files already placed must match the staged checksums.
 
 ## Reading the Foundation snapshot
 
@@ -197,17 +201,41 @@ used. The snapshot's network and chain id must be the ones this node is on and
 its timestamp must be recent. The entry must match your SECP key exactly and be
 unique, and its BLS key must match the key you imported. A validator with no
 published record is reported as unknown, never as sequence zero, and a sequence
-outside the range a JSON number carries intact is refused. Anything that fails
-these checks falls back to entering the number yourself, with the reason shown.
+outside the range a JSON number carries intact is refused. A conflicting BLS key
+blocks the preparation and removes what was staged. A missing or unusable
+snapshot permits manual input and never blocks a run.
+
+Before cutover, `--resume` discards a plan if a new IP detection contradicts
+the signed address or the published sequence reaches the planned value. A later snapshot outage cannot revive it. Once the
+switch begins, the tool can finish placing files without the snapshot or IP
+service. During an unfinished swap a superseded sequence triggers a warning.
+Operator confirmation cannot establish the remote host's state independently.
 
 ## Services active is not the same as validating
 
-After the swap, consensus and execution must report active. RPC must also be
-active unless it was already masked before this run; that operator choice is
-preserved. Missing required services fail with recovery steps. Sync is a
+After the swap, consensus and execution must report active. RPC is restarted and checked
+only if it is installed and was active and unmasked before. Its boot policy is preserved. Missing required services fail with recovery steps. Sync is a
 separate question and gets a bounded window of its own. If the
 node has not caught up in that window the run reports the cutover as complete
-with verification pending, keeps the resume state, and does not print success.
+with verification pending, keeps the resume state and exits with code 2.
+
+A failed comparison can produce a misleading `in-sync` reading when the
+external block number becomes zero. The tool checks the difference against
+the script’s lag threshold (10 blocks) and the RPC check’s local lead limit
+(50 blocks). An explicit negative status, `n/a` or a lag of 10 or more blocks
+cannot be overridden.
+
+The only sync exception requires explicit approval before cutover. It applies
+when `monad-status` is missing or technically inconclusive, the RPC unit is
+absent or inactive and the local port refuses connections. Approval is saved for this run. If a source
+becomes available, its result takes precedence. An active RPC that fails to
+answer cannot be skipped. If both sources remain absent, a previously approved
+run finishes with a warning. Without approval it stays pending after cutover.
+
+Final verification checks both live keystores against the files this migration
+placed, even when a previous attempt already exported backups. The export runs
+only once. Operators can edit `node.toml` once the validator runs here.
+
 The monval uptime figure is a 24 hour window keyed on the public key. It does
 not prove that this new server is currently participating. Missing fields or
 an inactive result are advisory and do not prevent key backup export.
@@ -222,18 +250,18 @@ an inactive result are advisory and do not prevent key backup export.
   whose checksum differs from the tagged README.
 - Run `monad-failover --dry-run` first. It performs every preflight check
   read-only and changes nothing.
-- The code is about 3,700 lines under `cmd/` and `internal/`. The parts that
+- The code is about 6,200 lines under `cmd/` and `internal/`. The parts that
   touch secrets, root-owned state and the live node are `internal/state`
   (resume record), `internal/place` (checksummed placement), `internal/monad`
   (the key tools and signer), `internal/netinfo`, `internal/foundation` and
-  `internal/uptime` (the three network requests) and `internal/promote` (the
+  `internal/uptime` and `internal/rpcsync` (the four kinds of network request) and `internal/promote` (the
   flow). `go vet ./...` and `go test ./...` run without root, network or
   systemd.
 
 ## Reporting a vulnerability
 
 Report vulnerabilities privately via
-[GitHub security advisories](https://github.com/s0urledd/monad-failover-go/security/advisories/new)
+[GitHub security advisories](https://github.com/Huginn-Tech/monad-failover-go/security/advisories/new)
 rather than public issues. Reports are acknowledged on a best-effort basis, and
 key-handling issues are treated as top priority.
 

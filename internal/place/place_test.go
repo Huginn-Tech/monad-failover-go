@@ -146,6 +146,9 @@ func TestCopyPreserve(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
 	os.WriteFile(src, []byte("content"), 0o640)
+	if err := os.Chmod(src, 0o640); err != nil { // Set the fixture mode independently of umask.
+		t.Fatal(err)
+	}
 	dst := filepath.Join(dir, "dst")
 	if err := CopyPreserve(src, dst); err != nil {
 		t.Fatal(err)

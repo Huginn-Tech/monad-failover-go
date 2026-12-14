@@ -10,6 +10,7 @@ import (
 	"github.com/s0urledd/monad-failover-go/internal/nodeconf"
 	"github.com/s0urledd/monad-failover-go/internal/paths"
 	"github.com/s0urledd/monad-failover-go/internal/place"
+	"github.com/s0urledd/monad-failover-go/internal/record"
 	"github.com/s0urledd/monad-failover-go/internal/rpcports"
 	"github.com/s0urledd/monad-failover-go/internal/rpcsync"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
@@ -68,6 +69,10 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	c.Step("FILES & ENVIRONMENT")
 	if _, err := os.Stat(p.NodeToml); err == nil {
 		c.OK("node.toml")
+		if _, err := record.Inspect(p.NodeToml); err != nil {
+			c.Cross(err.Error())
+			fails++
+		}
 	} else {
 		c.Cross("missing: " + p.NodeToml)
 		fails++
@@ -108,17 +113,10 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	}
 
 	c.Step("SYNC STATUS")
-	if monad.Have("monad-status") {
-		status, diff, _ := monad.Status()
+	if status, diff, ok := monad.Status(); ok {
 		if status == "in-sync" {
-			if diff == "" {
-				diff = "0"
-			}
 			c.OK("in-sync (block difference: " + diff + ")")
 		} else {
-			if status == "" {
-				status = "unknown"
-			}
 			c.Cross("node is " + status + " — must be in-sync before promotion")
 			fails++
 		}
@@ -126,34 +124,45 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 		c.Cross(err.Error())
 		fails++
 	} else {
-		switch res := rpcsync.Verify(cfg); res.Verdict {
-		case rpcsync.InSync:
+		if monad.Have("monad-status") {
+			c.Warn(statusFallback)
+			warns++
+		}
+		res := rpcsync.Verify(cfg)
+		switch {
+		case noSyncSource(res):
+			c.Warn(noSyncMessage)
+			c.Println("  A live run will ask before continuing without the sync check.")
+			warns++
+		case res.Verdict == rpcsync.InSync:
 			c.OK(fmt.Sprintf("in-sync (block difference: %d)", res.Behind))
-		case rpcsync.NotInSync:
+		case res.Verdict == rpcsync.NotInSync:
 			c.Cross("node is not in sync: " + res.Detail)
 			fails++
 		default:
 			c.Cross("sync could not be verified: " + res.Detail)
-			c.Println("  Without monad-status, the node's RPC at " + p.RPCLocal + " is compared with the")
+			c.Println("  The node's RPC at " + p.RPCLocal + " is compared with the")
 			c.Println("  public RPCs of the network. Make both reachable, or install monad-status.")
 			fails++
 		}
 	}
 
 	c.Step("SYSTEMD UNITS")
-	if problems, err := unitProblems(); err != nil {
+	if units, err := checkUnitFiles(); err != nil {
 		c.Cross("cannot query the monad units: " + err.Error())
 		fails++
-	} else if len(problems) > 0 {
-		for _, p := range problems {
+	} else if len(units.problems) > 0 {
+		for _, p := range units.problems {
 			c.Cross(p)
 		}
-		for _, l := range unitAdvice {
-			c.Println("  " + l)
+		if units.unmovable {
+			for _, l := range unitAdvice {
+				c.Println("  " + l)
+			}
 		}
 		fails++
 	} else {
-		c.OK("monad-bft, monad-execution, monad-rpc found; unit files can be masked")
+		c.OK(units.found())
 	}
 
 	warns += checkRPC(c)
@@ -165,7 +174,7 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	} else {
 		for _, f := range []string{"secp-backup", "bls-backup"} {
 			path := dir + "/" + f
-			if _, err := os.Stat(path); err == nil {
+			if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() {
 				raw := nodeconf.ExtractIKMFromBackup(path)
 				ikm, ok := nodeconf.ValidateIKM(raw)
 				ui.Zero(raw)
@@ -173,12 +182,12 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 				if ok {
 					c.OK(path + " (valid IKM format)")
 				} else {
-					c.Warn(path + " exists but contains no valid IKM")
-					warns++
+					c.Cross(path + " exists but contains no valid IKM")
+					fails++
 				}
 			} else {
-				c.Warn(path + " not found — manual IKM entry would be required")
-				warns++
+				c.Cross(path + " missing or not a regular file. Check --backup-dir.")
+				fails++
 			}
 		}
 		c.Println("  Compare the derived public keys in the migration plan.")
@@ -204,7 +213,7 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	c.Println("  5. After confirming the old validator is stopped: stop services,")
 	c.Println("     swap the staged keys and config into place (resumable if")
 	c.Println("     interrupted mid-swap), restart as validator")
-	c.Println("  6. Verify every service is active, then re-export fresh key backups")
+	c.Println("  6. Verify required services are active, then re-export fresh key backups")
 
 	c.Blank()
 	c.Bar()

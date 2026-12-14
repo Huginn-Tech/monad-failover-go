@@ -1,7 +1,9 @@
-// Package foundation reads the Monad Foundation validator snapshot to suggest
-// a name-record sequence. The value is a suggestion the operator can
-// override; the snapshot never decides anything on its own. Matching is on
-// the exact SECP public key of the key just imported, never on a name.
+// Package foundation reads the Monad Foundation validator snapshot: the last
+// published name-record sequence of a key, the name it is listed under, and
+// whether the listed BLS key agrees. The sequence is a floor the operator
+// can go above. A BLS key that contradicts the listing stops preparation;
+// an unreachable or unusable snapshot never does. Matching is on the exact
+// SECP public key of the key just imported, never on a name.
 package foundation
 
 import (
@@ -40,10 +42,25 @@ const (
 )
 
 type snapshot struct {
-	Network        string          `json:"network"`
-	ChainID        json.RawMessage `json:"chain_id"`
+	Network    string          `json:"network"`
+	ChainID    json.RawMessage `json:"chain_id"`
+	Validators []validator     `json:"validators"`
+
+	// When the document was produced. The bucket publishes published_at_ts
+	// and generated_at_ts; fetched_at_epoch is the name it used before.
+	PublishedAtTS  json.RawMessage `json:"published_at_ts"`
+	GeneratedAtTS  json.RawMessage `json:"generated_at_ts"`
 	FetchedAtEpoch json.RawMessage `json:"fetched_at_epoch"`
-	Validators     []validator     `json:"validators"`
+}
+
+// timestamp is the first usable epoch among the names the bucket has used.
+func (s snapshot) timestamp() string {
+	for _, raw := range []json.RawMessage{s.PublishedAtTS, s.GeneratedAtTS, s.FetchedAtEpoch} {
+		if v := rawScalar(raw); epochRe.MatchString(v) {
+			return v
+		}
+	}
+	return ""
 }
 
 type validator struct {
@@ -136,8 +153,8 @@ func Lookup(body []byte, fetchErr error, network, secp, bls string, maxAge time.
 		}
 		return Result{}, "snapshot chain_id is '" + chain + "', expected " + wantChain
 	}
-	fetched := rawScalar(snap.FetchedAtEpoch)
-	if !epochRe.MatchString(fetched) {
+	fetched := snap.timestamp()
+	if fetched == "" {
 		return Result{}, "snapshot has no usable timestamp"
 	}
 	fe, _ := strconv.ParseInt(fetched, 10, 64)

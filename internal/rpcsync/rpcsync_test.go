@@ -163,3 +163,19 @@ func TestChainIDs(t *testing.T) {
 		t.Fatal("chain ids")
 	}
 }
+
+func TestNoAdvancingReference(t *testing.T) {
+	for _, drop := range []bool{false, true} {
+		e := testutil.NewEndpoints()
+		if drop {
+			e.Ref1.DownAfter, e.Ref2.DownAfter = 2, 2
+		} else {
+			e.Ref1.Step, e.Ref2.Step = 0, 0
+		}
+		res := check(t, e)
+		e.Close()
+		if res.Verdict != Unverified {
+			t.Fatalf("drop=%v: %+v", drop, res)
+		}
+	}
+}

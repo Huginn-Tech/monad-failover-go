@@ -86,8 +86,8 @@ func newHarness(t *testing.T) *harness {
 	t.Setenv("MOCK_LOG", h.log)
 	h.sysPath = os.Getenv("PATH")
 	t.Setenv("PATH", filepath.Join(repoRoot(t), "tests", "mocks")+":"+h.sysPath)
-	for _, k := range []string{"MOCK_PREMASKED", "MOCK_MASK_FAIL", "MOCK_FAIL_START", "MOCK_CRASH_AFTER_START",
-		"MOCK_STATUS", "MOCK_STATUS_AFTER", "MOCK_SEQ_OFFSET", "MOCK_UDP_PORT", "MOCK_SIGNER_OMIT", "MOCK_FAIL_RECOVER_PATH",
+	for _, k := range []string{"MOCK_PREMASKED", "MOCK_RPC_DISABLED", "MOCK_MASK_FAIL", "MOCK_FAIL_START", "MOCK_CRASH_AFTER_START",
+		"MOCK_STATUS", "MOCK_BLOCK_DIFF", "MOCK_STATUS_AFTER", "MOCK_SEQ_OFFSET", "MOCK_UDP_PORT", "MOCK_SIGNER_OMIT", "MOCK_FAIL_RECOVER_PATH",
 		"MOCK_UNIT_DIR", "MOCK_MISSING_UNIT", "MOCK_STOP_SLEEP", "MOCK_STOP_FAIL", "MOCK_QUERY_FAIL", "MOCK_STATUS_EXIT"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
@@ -173,7 +173,9 @@ func (h *harness) run(stdin string, opt Options) (int, string) {
 		code = 1
 	case !proceed:
 	default:
-		if err := run.Promote(); err != nil {
+		if err := run.Promote(); err == ErrVerificationPending {
+			code = 2
+		} else if err != nil {
 			c.Report(err)
 			code = 1
 		}
@@ -588,7 +590,12 @@ func TestCrashAfterSwapBeforeStartResumesWithoutRepeatingSwap(t *testing.T) {
 	}
 	placed := h.liveSHAs()
 
-	code, out = h.run("", Options{Resume: true, PublicIP: publicIP})
+	starts := strings.Count(h.mockLog(), "systemctl start")
+	code, out = h.run("n\n", Options{Resume: true, PublicIP: publicIP})
+	if code != 1 || strings.Count(h.mockLog(), "systemctl start") != starts {
+		t.Fatalf("restart without confirmation: %s", out)
+	}
+	code, out = h.run(resumeStdin, Options{Resume: true, PublicIP: publicIP})
 	if code != 0 {
 		t.Fatalf("resume exit %d:\n%s", code, out)
 	}
@@ -612,7 +619,7 @@ func TestLiveFileChangedAfterSwapStopsServicesComingUp(t *testing.T) {
 	}
 	os.WriteFile(h.p.SecpKey, []byte("MOCK-KEYSTORE ikm="+strings.Repeat("e", 64)+" pw=testpass\n"), 0o600)
 	starts := strings.Count(h.mockLog(), "systemctl start")
-	code, out := h.run("", Options{Resume: true, PublicIP: publicIP})
+	code, out := h.run(resumeStdin, Options{Resume: true, PublicIP: publicIP})
 	if code != 1 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
@@ -691,13 +698,21 @@ func TestNodeNotYetInSyncReportsPendingNotSuccess(t *testing.T) {
 	t.Setenv("MOCK_STATUS_AFTER", "1")
 	t.Setenv("MOCK_STATUS", "syncing")
 	code, out := h.normalRun()
-	if code != 0 {
+	if code != 2 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	expect(t, out, "Node reports syncing after 0s — not in-sync yet.", "CUTOVER COMPLETE — VERIFICATION PENDING", "Key backups exported")
 	reject(t, out, "VALIDATOR PROMOTION COMPLETE")
 	if h.stateValue("last_step") != "7" {
 		t.Errorf("state should stay at step 7, got %q", h.stateValue("last_step"))
+	}
+	code, out = h.run("", Options{Resume: true})
+	if code != 2 {
+		t.Fatal(out)
+	}
+	reject(t, out, "Key backups exported")
+	if baks, _ := filepath.Glob(filepath.Join(h.p.BackupRoot, "*.bak")); len(baks) > 0 {
+		t.Fatal("repeated backup export")
 	}
 	os.Unsetenv("MOCK_STATUS_AFTER")
 	os.Unsetenv("MOCK_STATUS")
@@ -724,7 +739,7 @@ func TestFailedBackupExportKeepsStateAndResumeRetriesOnlyExport(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "Could not re-export key backups.", "Key backup export failed after an otherwise successful promotion.")
+	expect(t, out, "Could not re-export key backups.", "Key backup export failed after cutover.")
 	reject(t, out, "VALIDATOR PROMOTION COMPLETE")
 	if h.stateValue("last_step") != "7" {
 		t.Errorf("last_step = %q", h.stateValue("last_step"))
@@ -749,35 +764,108 @@ func TestFailedBackupExportKeepsStateAndResumeRetriesOnlyExport(t *testing.T) {
 }
 
 // 4. Units the operator masked beforehand are respected, never silently started.
-func TestAllPremaskedUnitsNeverCauseFalseCompletion(t *testing.T) {
+func TestRequiredMasksBlockBeforeCutover(t *testing.T) {
+	for _, unit := range []string{"monad-bft", "monad-execution", "monad-bft monad-execution monad-rpc"} {
+		t.Run(unit, func(t *testing.T) {
+			h := newHarness(t)
+			h.healthyEnv()
+			before := h.liveSHAs()
+			t.Setenv("MOCK_PREMASKED", unit)
+			if code, out := h.dryRun(h.keys); code != 1 || !strings.Contains(out, "masked, and a validator needs it. Run: systemctl unmask monad-") {
+				t.Fatal(out)
+			}
+			code, out := h.normalRun()
+			if code != 1 || before != h.liveSHAs() {
+				t.Fatal(out)
+			}
+			expect(t, out, "masked, and a validator needs it. Run: systemctl unmask monad-", "Nothing has been changed.")
+			reject(t, out, "The old validator must be stopped", "Cannot query", "VALIDATOR PROMOTION COMPLETE")
+			h.assertServicesUntouched()
+		})
+	}
+}
+
+// Once the validator runs here node.toml is the operator's to edit (the
+// README asks for it: dedicated full node config). A pending verification
+// or a failed export must still be able to finish.
+func TestConfigEditAfterCutoverDoesNotBlockTheExport(t *testing.T) {
 	h := newHarness(t)
 	h.healthyEnv()
-	t.Setenv("MOCK_PREMASKED", "monad-bft monad-execution monad-rpc")
-	code, out := h.normalRun()
-	if code != 1 {
+	t.Setenv("MOCK_FAIL_RECOVER_PATH", h.p.BlsKey)
+	if code, out := h.normalRun(); code != 1 || h.stateValue("last_step") != "7" {
+		t.Fatal(out)
+	}
+	os.Unsetenv("MOCK_FAIL_RECOVER_PATH")
+	if err := os.WriteFile(h.p.NodeToml, []byte(h.read(h.p.NodeToml)+"\n[[fullnode_dedicated.identities]]\nsecp256k1_pubkey = \"02ab\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out := h.run("", Options{Resume: true})
+	if code != 0 || h.stateExists() {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "Every monad unit was already masked before this run; not starting any.",
-		"monad-bft was already masked, but is required for validation.",
-		"systemctl unmask monad-bft && systemctl start monad-bft")
-	reject(t, out, "VALIDATOR PROMOTION COMPLETE")
-	if strings.Contains(h.mockLog(), "systemctl start") {
-		t.Error("an empty or masked start was issued")
+	expect(t, out, "Key backups exported", "VALIDATOR PROMOTION COMPLETE")
+}
+
+func TestConfigEditWhileSyncIsPendingDoesNotBlockCompletion(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	t.Setenv("MOCK_STATUS_AFTER", "1")
+	t.Setenv("MOCK_STATUS", "syncing")
+	if code, out := h.normalRun(); code != 2 || h.stateValue("backups_exported") != "1" {
+		t.Fatalf("setup:\n%s", out)
 	}
-	if h.stateValue("last_step") != "7" {
-		t.Errorf("last_step = %q", h.stateValue("last_step"))
+	os.Unsetenv("MOCK_STATUS_AFTER")
+	os.Unsetenv("MOCK_STATUS")
+	os.Remove(h.log + ".statuscount")
+	os.WriteFile(h.p.NodeToml, []byte(h.read(h.p.NodeToml)+"\n# edited by the operator\n"), 0o644)
+	code, out := h.run("", Options{Resume: true})
+	if code != 0 || h.stateExists() {
+		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	// the operator resolves the intentional masks; resume verifies and exports
-	os.Unsetenv("MOCK_PREMASKED")
-	h.mock("systemctl", "unmask", "monad-bft", "monad-execution")
-	h.mock("systemctl", "start", "monad-bft", "monad-execution")
-	code, out = h.run("", Options{Resume: true, PublicIP: publicIP})
-	if code != 0 {
-		t.Fatalf("resume exit %d:\n%s", code, out)
+	expect(t, out, "VALIDATOR PROMOTION COMPLETE")
+}
+
+func TestPendingSyncRechecksKeysAfterExport(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	t.Setenv("MOCK_STATUS_AFTER", "1")
+	t.Setenv("MOCK_STATUS", "syncing")
+	if code, out := h.normalRun(); code != 2 || h.stateValue("backups_exported") != "1" {
+		t.Fatal(out)
 	}
-	expect(t, out, "monad-rpc was masked before this run; left unchanged.", "VALIDATOR PROMOTION COMPLETE")
-	if o, _ := exec.Command("systemctl", "is-enabled", "monad-rpc").Output(); strings.TrimSpace(string(o)) != "masked" {
-		t.Error("monad-rpc was unmasked although the operator had masked it")
+	os.Unsetenv("MOCK_STATUS_AFTER")
+	os.Unsetenv("MOCK_STATUS")
+	if err := os.WriteFile(h.p.BlsKey, []byte("replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := h.run("", Options{Resume: true})
+	if code != 1 || !h.stateExists() {
+		t.Fatal(out)
+	}
+	expect(t, out, "is not the file this migration placed")
+	reject(t, out, "VALIDATOR PROMOTION COMPLETE", "Key backups exported")
+}
+
+// A key that is not the one this migration placed is never exported, and
+// the message does not send a live validator to the full-node restore.
+func TestReplacedKeyIsNotExported(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	t.Setenv("MOCK_FAIL_RECOVER_PATH", h.p.BlsKey)
+	if code, out := h.normalRun(); code != 1 || h.stateValue("last_step") != "7" {
+		t.Fatal(out)
+	}
+	os.Unsetenv("MOCK_FAIL_RECOVER_PATH")
+	os.WriteFile(h.p.BlsKey, []byte("MOCK-KEYSTORE ikm="+strings.Repeat("e", 64)+" pw=testpass\n"), 0o600)
+	code, out := h.run("", Options{Resume: true})
+	if code != 1 || !h.stateExists() {
+		t.Fatal(out)
+	}
+	expect(t, out, "The BLS key at "+h.p.BlsKey+" is not the file this migration placed; no backup of it is exported.",
+		"Do not restore the full-node", "monad-failover --resume")
+	reject(t, out, "Key backups exported", "VALIDATOR PROMOTION COMPLETE", "docs/recovery.md")
+	if _, err := os.Stat(filepath.Join(h.p.BackupRoot, "bls-backup")); !os.IsNotExist(err) {
+		t.Fatal("unexpected backup")
 	}
 }
 
@@ -830,6 +918,10 @@ func TestInterruptedMaskIsNotMistakenForTheOperators(t *testing.T) {
 		t.Fatalf("setup exit %d:\n%s", code, out)
 	}
 	st := h.d.Store()
+	// cutover persists this marker before maskServices observes the units.
+	if err := st.Set("cutover_started", "1"); err != nil {
+		t.Fatal(err)
+	}
 	st.Set("premasked_units", "")
 	st.Set("mask_observed", "1")
 	h.mock("systemctl", "mask", "monad-bft", "monad-execution", "monad-rpc")
@@ -957,7 +1049,6 @@ func TestStaleAndMismatchedSnapshotsAreNotUsed(t *testing.T) {
 	}{
 		{"stale", testutil.SnapshotOpts{Stale: true}, "snapshot is 240h old"},
 		{"duplicate", testutil.SnapshotOpts{Dup: true}, "2 entries matched this key"},
-		{"bls mismatch", testutil.SnapshotOpts{BadBLS: true}, "BLS key does not match the snapshot entry"},
 		{"other network", testutil.SnapshotOpts{Network: "mainnet"}, "snapshot is for 'mainnet', not testnet"},
 		{"wrong chain", testutil.SnapshotOpts{ChainID: "1"}, "snapshot chain_id is '1', expected 10143"},
 		{"truncated", testutil.SnapshotOpts{Truncate: true}, "snapshot is not complete JSON"},
@@ -1348,17 +1439,114 @@ func TestKeysNotInSnapshotAreFlaggedInThePlan(t *testing.T) {
 		"VALIDATOR PROMOTION COMPLETE")
 }
 
-func TestBLSMismatchWithSnapshotIsFlaggedInThePlan(t *testing.T) {
+// Keys the snapshot contradicts stop the preparation and drop the plan, so
+// the next run starts clean instead of resuming into the same refusal.
+func TestBLSMismatchBlocksPromotion(t *testing.T) {
 	h := newHarness(t)
 	h.healthyEnv()
 	h.ep.Snapshot = testutil.Snapshot(testutil.SnapshotOpts{BadBLS: true})
 	code, out := h.run(normalStdin(beneficiary, nodeName, "3"), h.normalOpts())
-	if code != 0 {
+	if code != 1 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "Check that bls-backup belongs to the same validator as secp-backup.",
-		"snapshot     MockVal, BLS key differs from this validator's entry",
-		"The BLS key does not match the snapshot entry for this SECP key.")
+	expect(t, out, "The Foundation snapshot lists this SECP key with a different BLS key.",
+		"The staged keys and the run state were removed; nothing on this node has been changed.",
+		"then run monad-failover again.")
+	h.assertServicesUntouched()
+	if h.stateExists() {
+		t.Error("state kept")
+	}
+	if _, err := os.Stat(h.d.SecpNew); err == nil {
+		t.Error("staged key kept")
+	}
+	h.ep.Snapshot = testutil.Snapshot(testutil.SnapshotOpts{})
+	if code, out := h.normalRun(); code != 0 || strings.Contains(out, "Previous run stopped") {
+		t.Fatalf("clean re-run: exit %d:\n%s", code, out)
+	}
+}
+
+// Before the cutover begins, a resume looks again at what the plan depends
+// on; a refusal there costs nothing and says how to make a fresh plan.
+func TestResumeRechecksPlan(t *testing.T) {
+	for _, tc := range []string{"sequence", "keys", "config", "masked"} {
+		t.Run(tc, func(t *testing.T) {
+			h := newHarness(t)
+			h.healthyEnv()
+			if code, out := h.run(interruptAtPlan(beneficiary, nodeName, "8"), h.normalOpts()); code != 1 || h.stateValue("last_step") != "6" {
+				t.Fatal(out)
+			}
+			var want []string
+			fresh := `For a fresh plan run monad-failover without --resume and answer y to "Start fresh?".`
+			switch tc {
+			case "masked":
+				t.Setenv("MOCK_PREMASKED", "monad-execution")
+				want = []string{"monad-execution: masked, and a validator needs it. Run: systemctl unmask monad-execution"}
+			case "sequence":
+				h.ep.Snapshot = testutil.Snapshot(testutil.SnapshotOpts{Seq: "8"})
+				want = []string{"The network now lists sequence 8 for this validator; the prepared record carries 8.", "The superseded plan was discarded"}
+			case "keys":
+				h.ep.Snapshot = testutil.Snapshot(testutil.SnapshotOpts{BadBLS: true})
+				want = []string{"lists this SECP key with a different BLS key"}
+			case "config":
+				if err := os.WriteFile(h.p.NodeToml, []byte(h.read(h.p.NodeToml)+"\n# changed\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				want = []string{"This node's node.toml changed since it was backed up", fresh}
+			}
+			code, out := h.run(resumeStdin, Options{Resume: true, PublicIP: publicIP})
+			if code != 1 {
+				t.Fatal(out)
+			}
+			expect(t, out, want...)
+			h.assertServicesUntouched()
+		})
+	}
+}
+
+// What an outside service says, or fails to say, never blocks a prepared
+// plan on its own: a lower listing and an unreachable snapshot or IP
+// service are shown and the operator confirms.
+func TestResumeBeforeCutoverToleratesOutsideServices(t *testing.T) {
+	for _, tc := range []string{"lower listing", "snapshot down", "ip service down"} {
+		t.Run(tc, func(t *testing.T) {
+			h := newHarness(t)
+			h.healthyEnv()
+			if code, out := h.run(interruptAtPlan(beneficiary, nodeName, "8"), Options{KeySourceDir: h.keys}); code != 1 || h.stateValue("last_step") != "6" {
+				t.Fatal(out)
+			}
+			want := ""
+			switch tc {
+			case "lower listing":
+				h.ep.Snapshot = testutil.Snapshot(testutil.SnapshotOpts{Seq: "6"})
+				want = "snapshot     MockVal, last published seq 6"
+			case "snapshot down":
+				h.ep.Snapshot = ""
+				want = "The Foundation snapshot could not be re-read (snapshot unreachable); the plan shows what it said when prepared."
+			case "ip service down":
+				h.ep.IP = ""
+				want = "Could not re-detect this server's public IP. The record is signed for " + publicIP + "; confirm it in the plan."
+			}
+			code, out := h.run(resumeStdin, Options{Resume: true})
+			if code != 0 {
+				t.Fatalf("exit %d:\n%s", code, out)
+			}
+			expect(t, out, want, "VALIDATOR PROMOTION COMPLETE")
+		})
+	}
+}
+
+func TestSplitEndpointWithoutLegacyUDP(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	cfg := strings.Replace(h.read(h.p.NodeToml), `self_address = "<IP>:<PORT>"`, "self_address = \"<IP>\"\nself_tcp_port = 8000", 1)
+	if err := os.WriteFile(h.p.NodeToml, []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := h.normalRun()
+	got := h.read(h.p.NodeToml)
+	if code != 0 || !tomlIn(got, "peer_discovery", "self_address", `"`+publicIP+`"`) || strings.Contains(got, "self_udp_port") || !strings.Contains(got, "self_tcp_port = 8000") {
+		t.Fatal(out)
+	}
 }
 
 func TestSnapshotNameIsPrintedSafely(t *testing.T) {
@@ -1438,6 +1626,11 @@ func TestStateLeftAtStep3ResumesFromStep4(t *testing.T) {
 	}
 	backup := filepath.Join(h.p.BackupRoot, "failover-20260911-072052")
 	os.MkdirAll(backup, 0o700)
+	for _, f := range []string{"node.toml", "id-secp", "id-bls"} {
+		if err := os.WriteFile(filepath.Join(backup, f), []byte(h.read(filepath.Join(h.p.ConfigDir, f))), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	os.WriteFile(h.d.File, []byte("last_step=3\nnetwork=testnet\nbackup_dir="+backup+"\n"), 0o600)
 	code, out := h.run(normalStdin(beneficiary, nodeName, "8"), Options{Resume: true, KeySourceDir: h.keys, PublicIP: publicIP})
 	if code != 0 {
@@ -1445,6 +1638,23 @@ func TestStateLeftAtStep3ResumesFromStep4(t *testing.T) {
 	}
 	expect(t, out, "Resuming from step 4", "VALIDATOR PROMOTION COMPLETE")
 	reject(t, out, "Config backed up to")
+}
+
+func TestEmptyBackupRefusesStep3Resume(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	if err := h.d.Secure(os.Geteuid(), h.p.BackupRoot); err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(h.p.BackupRoot, "failover-20260911-072052")
+	os.MkdirAll(backup, 0o700)
+	os.WriteFile(h.d.File, []byte("last_step=3\nnetwork=testnet\nbackup_dir="+backup+"\n"), 0o600)
+	code, out := h.run(normalStdin(beneficiary, nodeName, "8"), Options{Resume: true, KeySourceDir: h.keys, PublicIP: publicIP})
+	if code != 1 {
+		t.Fatal(out)
+	}
+	expect(t, out, "This node's id-secp changed since it was backed up, or the backup in "+backup+" is unreadable.")
+	h.assertServicesUntouched()
 }
 
 func TestResumeWithNothingToResumeStartsFresh(t *testing.T) {
@@ -1536,15 +1746,19 @@ func TestDryRunFailsOnEmptyEnvironment(t *testing.T) {
 	expect(t, out, "missing: "+h.p.NodeToml, "missing: "+h.p.EnvFile, "Preflight failed")
 }
 
-func TestDryRunWarnsOnBackupWithoutIKM(t *testing.T) {
+func TestDryRunFailsOnBackupWithoutIKM(t *testing.T) {
 	h := newHarness(t)
 	h.healthyEnv()
 	os.WriteFile(filepath.Join(h.keys, "bls-backup"), []byte("nothing useful\n"), 0o600)
 	code, out := h.dryRun(h.keys)
-	if code != 0 {
+	if code != 1 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "exists but contains no valid IKM", "Preflight passed")
+	expect(t, out, "exists but contains no valid IKM", "Preflight failed")
+	if code, out := h.dryRun(t.TempDir()); code != 1 {
+		t.Fatal(out)
+	}
+	h.assertServicesUntouched()
 }
 
 func TestStopAndQueryFailuresNeverPlaceFiles(t *testing.T) {
@@ -1566,21 +1780,6 @@ func TestStopAndQueryFailuresNeverPlaceFiles(t *testing.T) {
 				t.Fatal("services started after failed stop/query")
 			}
 		})
-	}
-}
-
-func TestNonzeroStatusNeverPassesPreflight(t *testing.T) {
-	h := newHarness(t)
-	h.healthyEnv()
-	t.Setenv("MOCK_STATUS_EXIT", "1")
-	code, out := h.normalRun()
-	if code != 1 {
-		t.Fatalf("exit %d: %s", code, out)
-	}
-	h.assertServicesUntouched()
-	code, out = h.dryRun(h.keys)
-	if code != 1 {
-		t.Fatalf("dry run exit %d: %s", code, out)
 	}
 }
 
@@ -1676,7 +1875,7 @@ func TestUnitFileUnderEtcIsRefusedBeforeAnythingChanges(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("live exit %d:\n%s", code, out)
 	}
-	expect(t, out, "The monad units cannot be masked; refusing to prepare a cutover.", "Nothing has been changed.")
+	expect(t, out, "The monad units are not ready; refusing to prepare a cutover.", "Nothing has been changed.")
 	reject(t, out, "BACKUP CURRENT CONFIG")
 	h.assertServicesUntouched()
 	if h.stateExists() {
@@ -1687,16 +1886,79 @@ func TestUnitFileUnderEtcIsRefusedBeforeAnythingChanges(t *testing.T) {
 func TestMissingUnitIsRefusedBeforeAnythingChanges(t *testing.T) {
 	h := newHarness(t)
 	h.healthyEnv()
-	t.Setenv("MOCK_MISSING_UNIT", "monad-rpc")
+	t.Setenv("MOCK_MISSING_UNIT", "monad-execution")
 	code, out := h.normalRun()
 	if code != 1 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "monad-rpc: not found by systemd")
+	expect(t, out, "monad-execution: not found by systemd")
+	reject(t, out, "Move a unit file")
 	h.assertServicesUntouched()
-	if code, out := h.dryRun(h.keys); code != 1 || !strings.Contains(out, "monad-rpc: not found by systemd") {
+	if code, out := h.dryRun(h.keys); code != 1 || !strings.Contains(out, "monad-execution: not found by systemd") {
 		t.Errorf("dry run exit %d:\n%s", code, out)
 	}
+}
+
+// Since Monad 0.17.0 monad-rpc ships in a separate package and validators
+// often run without it. A node without the unit migrates, and the run
+// never names the unit to systemctl.
+func TestNodeWithoutRPCUnitMigrates(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	t.Setenv("MOCK_MISSING_UNIT", "monad-rpc")
+	if code, out := h.dryRun(h.keys); code != 0 || !strings.Contains(out, "monad-rpc is not installed and is left out") {
+		t.Fatalf("dry run exit %d:\n%s", code, out)
+	}
+	code, out := h.normalRun()
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	expect(t, out, "monad-bft, monad-execution found; unit files can be masked (monad-rpc is not installed and is left out)", "VALIDATOR PROMOTION COMPLETE")
+	for _, l := range strings.Split(h.mockLog(), "\n") {
+		if regexp.MustCompile(`^systemctl (mask|unmask|stop|start|enable) `).MatchString(l) && strings.Contains(l, "monad-rpc") {
+			t.Errorf("monad-rpc was named to systemctl: %s", l)
+		}
+	}
+	if !strings.Contains(h.mockLog(), "systemctl start monad-bft monad-execution\n") {
+		t.Errorf("required units not started:\n%s", h.mockLog())
+	}
+}
+
+// A unit in the middle of a state change is found before the cutover is
+// marked as begun, so a fresh run stays possible.
+func TestRPCChangingStateStopsBeforeTheCutoverBegins(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	before := h.liveSHAs()
+	t.Setenv("MOCK_RPC_STATE", "activating")
+	code, out := h.normalRun()
+	if code != 1 || h.liveSHAs() != before {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	expect(t, out, "monad-rpc is activating, neither running nor stopped.", "Nothing has been changed.",
+		"Check: systemctl status monad-rpc", "When it has settled: monad-failover --resume")
+	h.assertServicesUntouched()
+	if h.stateValue("cutover_started") == "1" {
+		t.Error("cutover marked as begun")
+	}
+	os.Unsetenv("MOCK_RPC_STATE")
+	if code, out := h.run(resumeStdin, Options{Resume: true, PublicIP: publicIP}); code != 0 {
+		t.Fatalf("resume exit %d:\n%s", code, out)
+	}
+}
+
+// A local RPC can answer even if systemd reports an inactive unit.
+func TestSyncUsesAvailableRPCWithInactiveUnit(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	h.withoutMonadStatus()
+	t.Setenv("MOCK_RPC_DISABLED", "inactive")
+	code, out := h.normalRun()
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	expect(t, out, "Node is in-sync", "VALIDATOR PROMOTION COMPLETE")
+	reject(t, out, syncPrompt, "Sync verification skipped")
 }
 
 // A stop that outlives its deadline stops the run before any file is
@@ -1797,7 +2059,11 @@ func TestFoundationReferenceConfigsMigrateIntact(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("%s: exit %d:\n%s", net, code, out)
 		}
-		expect(t, out, "Network: "+net, "    0x<VALIDATOR_REWARDS_ADDRESS>", "    <NODE_NAME>", "VALIDATOR PROMOTION COMPLETE")
+		expect(t, out, "Network: "+net, "    0x<VALIDATOR_REWARDS_ADDRESS>", "    <NODE_NAME>",
+			`node.toml    split (self_address = "IP", self_tcp_port = 8000), no legacy UDP port`, "VALIDATOR PROMOTION COMPLETE")
+		if strings.Contains(h.mockLog(), "--udp-port") {
+			t.Errorf("%s: the legacy UDP port was signed for a layout without it", net)
+		}
 		got := h.read(h.p.NodeToml)
 		want := string(ref)
 		if strings.Count(got, "[[bootstrap.peers]]") != strings.Count(want, "[[bootstrap.peers]]") ||
@@ -1806,7 +2072,9 @@ func TestFoundationReferenceConfigsMigrateIntact(t *testing.T) {
 		}
 		for _, c := range []struct{ table, key, value string }{
 			{"", "beneficiary", `"` + beneficiary + `"`}, {"", "node_name", `"` + nodeName + `"`},
-			{"peer_discovery", "self_address", `"` + publicIP + `:8000"`}, {"peer_discovery", "self_record_seq_num", "8"},
+			// the published layout is split: the address carries no port
+			{"peer_discovery", "self_address", `"` + publicIP + `"`}, {"peer_discovery", "self_tcp_port", "8000"},
+			{"peer_discovery", "self_record_seq_num", "8"},
 			{"fullnode_raptorcast", "enable_publisher", "true"}, {"statesync", "expand_to_group", "true"},
 		} {
 			if !tomlIn(got, c.table, c.key, c.value) {
@@ -1845,7 +2113,8 @@ func TestPlanDefaultsToNo(t *testing.T) {
 		t.Fatalf("blank confirmation did not reject cleanly: exit=%d\n%s", code, out)
 	}
 	h.assertServicesUntouched()
-	expect(t, out, "Stop the old validator before continuing.", "Plan rejected")
+	expect(t, out, "The old validator must be stopped and must stay stopped, across a reboot too.",
+		"systemctl disable --now monad-bft monad-execution", "Plan rejected")
 }
 
 func TestSingleConfirmationStartsCutover(t *testing.T) {
@@ -1861,7 +2130,7 @@ func TestSingleConfirmationStartsCutover(t *testing.T) {
 	if strings.Count(out, prompt) != 1 {
 		t.Fatal("expected exactly one plan confirmation")
 	}
-	warning := strings.Index(out, "Stop the old validator before continuing.")
+	warning := strings.Index(out, "The old validator must be stopped and must stay stopped")
 	confirmation := strings.Index(out, prompt)
 	stopped := strings.Index(out, "Services stopped")
 	if warning < 0 || warning >= confirmation || stopped <= confirmation {
@@ -1947,7 +2216,7 @@ func TestRPCAfterCutoverPendingThenResumeConfirms(t *testing.T) {
 	// node's RPC goes away, as it does while the restarted node syncs
 	h.ep.Local.DownAfter = 4
 	code, out := h.normalRun()
-	if code != 0 {
+	if code != 2 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	expect(t, out, "Node: in-sync (block difference:", "Sync not confirmed via RPC after 0s: local RPC did not answer eth_chainId",
@@ -2033,4 +2302,239 @@ func TestPubkeyListingRefreshedAfterExport(t *testing.T) {
 	if fi, _ := os.Stat(h.p.PubkeyList); fi.Mode().Perm() != 0o644 {
 		t.Errorf("listing mode %v", fi.Mode())
 	}
+}
+
+func TestResumeWithChangedDetectedIP(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	h.ep.IP = "198.51.100.55"
+	if code, out := h.run(interruptAtPlan(beneficiary, nodeName, "8"), Options{KeySourceDir: h.keys}); code != 1 || h.stateValue("last_step") != "6" {
+		t.Fatal(out)
+	}
+	h.ep.IP = "198.51.100.56"
+	code, out := h.run(resumeStdin, Options{Resume: true})
+	if code != 1 {
+		t.Fatal(out)
+	}
+	expect(t, out, "This server's public IP is now 198.51.100.56, but the name record was signed for 198.51.100.55.",
+		"The plan was discarded", "--public-ip <target-IPv4>")
+	if h.stateExists() {
+		t.Fatal("stale IP plan retained")
+	}
+	h.ep.IP = ""
+	_, out = h.run(resumeStdin, Options{Resume: true, PublicIP: "198.51.100.55"})
+	expect(t, out, "No previous run found")
+	h.assertServicesUntouched()
+}
+
+// A resume into a cutover that began but swapped nothing warns when the
+// network already lists a sequence the record does not exceed, and leaves
+// the decision with the operator.
+func TestStopRetryWarnsAboutSupersededRecord(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	before := h.liveSHAs()
+	t.Setenv("MOCK_STOP_FAIL", "1")
+	if code, out := h.normalRun(); code != 1 || h.stateValue("cutover_started") != "1" {
+		t.Fatal(out)
+	}
+	os.Unsetenv("MOCK_STOP_FAIL")
+	h.ep.Snapshot = testutil.Snapshot(testutil.SnapshotOpts{Seq: "9"})
+	code, out := h.run("n\n", Options{Resume: true})
+	if code != 1 || h.liveSHAs() != before || strings.Contains(h.mockLog(), "systemctl start") || !h.stateExists() {
+		t.Fatal(out)
+	}
+	expect(t, out, "The network now lists sequence 9 for this validator; the prepared record carries 8.",
+		"answer n below and restore this node from", "Plan rejected, but the cutover had already begun")
+	code, out = h.run(resumeStdin, Options{Resume: true})
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	expect(t, out, "The network now lists sequence 9", "VALIDATOR PROMOTION COMPLETE")
+}
+
+// Once the cutover has begun, finishing it never depends on an outside
+// service: with the snapshot and the IP service both unreachable, a
+// half-swapped node is resumed to completion.
+func TestHalfSwapResumesWithOutsideServicesDown(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	fired := false
+	old := place.Rename
+	place.Rename = func(a, b string) error {
+		if b == h.p.BlsKey && !fired {
+			fired = true
+			return errors.New("simulated rename failure")
+		}
+		return os.Rename(a, b)
+	}
+	defer func() { place.Rename = old }()
+	if code, out := h.run(normalStdin(beneficiary, nodeName, "8"), Options{KeySourceDir: h.keys}); code != 1 || h.stateValue("cutover_started") != "1" {
+		t.Fatalf("setup:\n%s", out)
+	}
+	h.ep.Snapshot, h.ep.IP = "", ""
+	code, out := h.run(resumeStdin, Options{Resume: true})
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	expect(t, out, "SECP key already in place from a previous cutover attempt", "BLS key placed", "VALIDATOR PROMOTION COMPLETE")
+}
+
+// The start-failure message tells the operator to start the services and
+// resume. By then the node has published its record, so the network lists
+// the migrated sequence: that is this node's own record, not a newer one.
+func TestResumeAfterStartingByHandCompletes(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	flag := filepath.Join(h.root, "fail-start")
+	os.WriteFile(flag, nil, 0o644)
+	t.Setenv("MOCK_FAIL_START", flag)
+	if code, out := h.normalRun(); code != 1 || h.stateValue("swap_done") != "1" {
+		t.Fatalf("setup:\n%s", out)
+	}
+	h.mock("systemctl", "start", "monad-bft", "monad-execution", "monad-rpc")
+	if code, out := h.run("n\n", Options{Resume: true}); code != 1 || !h.stateExists() || !systemd.IsActive("monad-bft") {
+		t.Fatal(out)
+	} else {
+		expect(t, out, "Services may already be running", "systemctl status monad-bft")
+		reject(t, out, "units stay masked")
+	}
+	h.ep.Snapshot = testutil.Snapshot(testutil.SnapshotOpts{Seq: "8"})
+	code, out := h.run(resumeStdin, Options{Resume: true, PublicIP: publicIP})
+	if code != 0 || h.stateExists() {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	expect(t, out, "The validator keys and config are already in place on this host.",
+		"Start the validator services on this host now? (y/N)", "Key backups exported", "VALIDATOR PROMOTION COMPLETE")
+	reject(t, out, "The network now lists sequence", "docs/recovery.md")
+}
+
+func TestPasswordChangedBeforeResume(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	before := h.liveSHAs()
+	if code, out := h.run(interruptAtPlan(beneficiary, nodeName, "8"), h.normalOpts()); code != 1 || h.stateValue("last_step") != "6" {
+		t.Fatal(out)
+	}
+	if err := os.WriteFile(h.p.EnvFile, []byte("KEYSTORE_PASSWORD=changed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := h.run(resumeStdin, Options{Resume: true})
+	if code != 1 || h.liveSHAs() != before {
+		t.Fatal(out)
+	}
+	expect(t, out, "KEYSTORE_PASSWORD")
+	h.assertServicesUntouched()
+}
+
+func TestDisabledRPCPreservedOnRetry(t *testing.T) {
+	for _, initial := range []string{"inactive", "active"} {
+		t.Run(initial, func(t *testing.T) {
+			h := newHarness(t)
+			h.healthyEnv()
+			t.Setenv("MOCK_RPC_DISABLED", initial)
+			t.Setenv("MOCK_STOP_FAIL", "1")
+			if code, out := h.normalRun(); code != 1 {
+				t.Fatal(out)
+			}
+			os.Unsetenv("MOCK_STOP_FAIL")
+			code, out := h.run(resumeStdin, Options{Resume: true})
+			if code != 0 {
+				t.Fatal(out)
+			}
+			log := h.mockLog()
+			if strings.Contains(log, "systemctl enable monad-bft monad-execution monad-rpc") || strings.Contains(log, "systemctl start monad-bft monad-execution monad-rpc") != (initial == "active") {
+				t.Fatal(log)
+			}
+		})
+	}
+}
+
+// referenceEnv is a healthy node running the Foundation's published
+// testnet config: the split layout without a legacy UDP port.
+func (h *harness) referenceEnv() {
+	h.t.Helper()
+	h.healthyEnv()
+	ref, err := os.ReadFile(filepath.Join(repoRoot(h.t), "tests", "fixtures", "foundation-testnet.node.toml"))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	os.WriteFile(h.p.NodeToml, ref, 0o644)
+}
+
+// The published layout through the paths a real run can take: a swap
+// interrupted between placements, and a signer that fails once.
+func TestPublishedLayoutResumesMidSwap(t *testing.T) {
+	h := newHarness(t)
+	h.referenceEnv()
+	fired := false
+	old := place.Rename
+	place.Rename = func(a, b string) error {
+		if b == h.p.NodeToml && !fired {
+			fired = true
+			return errors.New("simulated rename failure")
+		}
+		return os.Rename(a, b)
+	}
+	defer func() { place.Rename = old }()
+	if code, out := h.normalRun(); code != 1 || h.stateValue("cutover_started") != "1" {
+		t.Fatalf("setup:\n%s", out)
+	}
+	code, out := h.run(resumeStdin, Options{Resume: true, PublicIP: publicIP})
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	got := h.read(h.p.NodeToml)
+	if !tomlIn(got, "peer_discovery", "self_address", `"`+publicIP+`"`) || !tomlIn(got, "peer_discovery", "self_tcp_port", "8000") || strings.Contains(got, publicIP+":8000") {
+		t.Errorf("config:\n%s", got)
+	}
+}
+
+func TestPublishedLayoutResumesAfterSignerFailure(t *testing.T) {
+	h := newHarness(t)
+	h.referenceEnv()
+	t.Setenv("MOCK_SIGNER_FAIL", "1")
+	if code, out := h.run(interruptAtPlan(beneficiary, nodeName, "8"), h.normalOpts()); code != 1 || !strings.Contains(out, "monad-sign-name-record failed.") {
+		t.Fatalf("setup:\n%s", out)
+	}
+	// the placeholder was made well-formed in its own layout, not the other
+	if staged := h.read(h.d.TomlNew); !strings.Contains(staged, `self_address = "0.0.0.0"`) || strings.Contains(staged, "0.0.0.0:8000") {
+		t.Fatalf("staged address:\n%s", staged)
+	}
+	os.Unsetenv("MOCK_SIGNER_FAIL")
+	code, out := h.run(resumeStdin, Options{Resume: true, PublicIP: publicIP})
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	expect(t, out, "Resuming from step 6", "VALIDATOR PROMOTION COMPLETE")
+}
+
+// The signature covers every field the signer prints. A field this tool
+// does not write would make the node refuse its config at start, after
+// the old validator is stopped; the run stops at signing instead.
+func TestUnknownSignedFieldStopsBeforeCutover(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	before := h.liveSHAs()
+	t.Setenv("MOCK_SIGNER_EXTRA", "self_record_revision = 1")
+	code, out := h.normalRun()
+	if code != 1 || h.liveSHAs() != before {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	expect(t, out, "The signer printed something this version does not write to node.toml: self_record_revision.", "Nothing has been written.")
+	h.assertServicesUntouched()
+}
+
+// The real signer answers an unreadable keystore on stdout with exit 0.
+func TestSignerKeystoreFailureIsNamed(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	t.Setenv("MOCK_SIGNER_KEYSTORE", "1")
+	code, out := h.normalRun()
+	if code != 1 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	expect(t, out, "monad-sign-name-record could not open the staged SECP keystore.", "KEYSTORE_PASSWORD")
+	reject(t, out, "Check the installed monad version")
+	h.assertServicesUntouched()
 }

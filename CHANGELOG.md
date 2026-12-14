@@ -1,6 +1,63 @@
 # Changelog
 
-## 0.4.3 — 2026-09-15
+## 0.4.4-rc.1 — testnet candidate
+
+For Monad 0.16.7 and 0.17.0. Not yet run on a live network; the test run it
+has to pass is in docs/testnet-017.md. Includes what was prepared as 0.4.3,
+which was never released.
+
+Monad 0.17.0
+- The name record is still signed by hand: automatic signing is not in
+  0.17.0. The signer is asked for exactly what node.toml states, in both
+  layouts the node accepts: `self_address = "IP:8000"`, and `self_address =
+  "IP"` with `self_tcp_port = 8000`, with or without the legacy UDP port.
+  The Foundation's published config uses the second, without UDP.
+- `monad-rpc` is optional. A node without the unit migrates; a masked or
+  stopped RPC stays that way and is never enabled.
+- The Foundation validator data is read again: its timestamp field was
+  renamed and the lookup had stopped working, so no sequence was suggested.
+
+Before the cutover begins
+- The preparation stops when the Foundation lists the SECP key with a
+  different BLS key, and removes what it staged. There is no override.
+- A masked `monad-bft` or `monad-execution`, a config layout the tool does
+  not sign for, and custom ports are refused, in the dry run too. Each
+  refusal names the file or unit and the command to run.
+- `--resume` looks again at the plan: this node's files against their
+  backup, the units, the public IP and the published sequence. A changed IP
+  requires a fresh plan. A published sequence at least as high as the
+  prepared one invalidates that plan even if the next lookup fails.
+  An unreachable snapshot or IP service is a warning, not a stop.
+- The signer's output is a closed set of fields: a line the tool does not
+  write to node.toml stops the run at signing.
+- `--dry-run` fails when the given backup directory lacks a valid backup
+  file. `--backup-dir` followed by another flag is refused.
+- Check the block difference before trusting `monad-status`. Retry technical
+  failures over RPC. Explicit negative results still stop promotion.
+- When the script cannot measure sync and local RPC is stopped, a dry run
+  warns. A live run asks once before cutover and shows approval in the plan.
+
+After the cutover has begun
+- A partial swap or a manual start after a failed start can be resumed
+  even when the snapshot or the IP service is unreachable.
+- Resume protects edits to files awaiting replacement. Declining a restart
+  leaves service state unchanged, including services already running.
+- Both keystores must open with the current `KEYSTORE_PASSWORD` before
+  anything is placed or started.
+- Every verification checks both keys, even after export. Backups are exported
+  once. Operators can edit `node.toml` once the validator runs here.
+- Resume checks for sync sources again. An approved skip with no source
+  finishes with a warning. Pending sync still returns exit code 2.
+
+Other
+- The confirmation shows `systemctl disable --now` for the old validator:
+  `stop` alone does not survive a reboot.
+- The plan shows the config layout the record was signed for.
+- The check for the RPC sync fallback needs a public RPC whose head advances.
+- After the export, `/home/monad/pubkey-secp-bls` is rewritten with the
+  validator's public keys in the install guide's format.
+
+## 0.4.3 — 2026-09-15 (not released; part of 0.4.4-rc.1)
 
 Checked against the official migration procedure step by step; the flow
 matches it. Two small things it did not cover:

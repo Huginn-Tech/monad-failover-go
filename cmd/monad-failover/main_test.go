@@ -40,6 +40,7 @@ func TestFlags(t *testing.T) {
 		{[]string{"-h"}, 0, "--dry-run"},
 		{[]string{"help"}, 0, "--public-ip"},
 		{[]string{"--bogus"}, 1, "Unknown argument: --bogus. Run with --help for usage."},
+		{[]string{"--backup-dir", "--dry-run"}, 1, "--backup-dir requires a value"},
 		{[]string{"--backup-dir"}, 1, "--backup-dir requires a value"},
 		{[]string{"--public-ip", "999.1.1.1"}, 1, "--public-ip must be a valid IPv4 address"},
 		{[]string{"--public-ip"}, 1, "--public-ip must be a valid IPv4 address"},

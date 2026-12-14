@@ -14,16 +14,18 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/s0urledd/monad-failover-go/internal/place"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/s0urledd/monad-failover-go/internal/place"
+	"github.com/s0urledd/monad-failover-go/internal/rpcsync"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
 )
 
@@ -153,17 +155,19 @@ func (t Tools) ExportBackup(path, keyType, out string) error {
 
 // SignNameRecord runs the signer with the standard P2P ports and returns its
 // stdout. stderr is dropped: the call carries the password on argv.
-func (t Tools) SignNameRecord(ip, seq, keystorePath string) (string, error) {
+func (t Tools) SignNameRecord(ip, seq, keystorePath string, legacyUDP bool) (string, error) {
 	// No --node-config on purpose: with it the signer reads the seq from the
 	// current node.toml (stale on a fresh full node) and ignores the argument.
 	cmd := exec.Command("monad-sign-name-record",
 		"--ip", ip,
 		"--tcp-port", "8000",
-		"--udp-port", "8000",
 		"--authenticated-udp-port", "8001",
 		"--self-record-seq-num", seq,
 		"--keystore-path", keystorePath,
 		"--password", string(t.Password))
+	if legacyUDP {
+		cmd.Args = append(cmd.Args, "--udp-port", "8000")
+	}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, io.Discard
 	err := cmd.Run()
@@ -176,8 +180,8 @@ func (t Tools) SignNameRecord(ip, seq, keystorePath string) (string, error) {
 	return out.String(), nil
 }
 
-// Status runs monad-status and returns the status and blockDifference
-// fields. ok is false when the tool is missing or printed no status.
+// Status returns a usable verdict, including explicit negative readings.
+// When ok is false the caller must check sync independently over RPC.
 func Status() (status, blockDiff string, ok bool) { return StatusWithin(30 * time.Second) }
 
 func StatusWithin(limit time.Duration) (status, blockDiff string, ok bool) {
@@ -186,9 +190,7 @@ func StatusWithin(limit time.Duration) (status, blockDiff string, ok bool) {
 	cmd := exec.CommandContext(ctx, "monad-status")
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, io.Discard
-	if cmd.Run() != nil {
-		return "", "", false
-	}
+	err := cmd.Run()
 	for _, line := range strings.Split(out.String(), "\n") {
 		f := strings.Fields(line)
 		if len(f) < 2 {
@@ -201,7 +203,19 @@ func StatusWithin(limit time.Duration) (status, blockDiff string, ok bool) {
 			blockDiff = f[1]
 		}
 	}
-	return status, blockDiff, status != ""
+	// A missing external head can become zero in monad-status, which
+	// reports even a huge negative difference as in-sync (diff < 10).
+	diff, parseErr := strconv.ParseInt(blockDiff, 10, 64)
+	switch {
+	case status == "out-of-sync" || status == "syncing" || status == "not-running":
+		return status, blockDiff, true
+	case blockDiff == "n/a" || (parseErr == nil && diff >= 10):
+		return "out-of-sync", blockDiff, true
+	case err != nil || status != "in-sync" || parseErr != nil || diff < -rpcsync.DefaultMaxAhead:
+		return "", "", false
+	default:
+		return status, blockDiff, true
+	}
 }
 
 // Clear clears the terminal before a live run; failure is ignored.

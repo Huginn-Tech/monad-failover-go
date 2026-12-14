@@ -12,8 +12,10 @@ import (
 	"github.com/s0urledd/monad-failover-go/internal/netinfo"
 	"github.com/s0urledd/monad-failover-go/internal/nodeconf"
 	"github.com/s0urledd/monad-failover-go/internal/place"
+	"github.com/s0urledd/monad-failover-go/internal/record"
 	"github.com/s0urledd/monad-failover-go/internal/rpcports"
 	"github.com/s0urledd/monad-failover-go/internal/rpcsync"
+	"github.com/s0urledd/monad-failover-go/internal/state"
 	"github.com/s0urledd/monad-failover-go/internal/systemd"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
 	"github.com/s0urledd/monad-failover-go/internal/uptime"
@@ -89,8 +91,14 @@ func (r *Run) showPlan() {
 	r.c.Println("┌─ PLAN ─────────────────────────────────────────────────────")
 	row("hostname", host)
 	row("network", r.network)
+	if r.syncSkipped {
+		row("sync", "not verified, confirmed by operator")
+	}
 	row("public ip", r.ipLine())
 	row("address", r.selfAddress+", auth port "+r.selfAuthPort)
+	if l, err := record.Inspect(stagedOrLive(r.d.TomlNew, r.p.NodeToml)); err == nil {
+		row("node.toml", l.String())
+	}
 	row("secp", r.secpPub)
 	row("bls", r.blsPub)
 	row("snapshot", r.snapshotLine())
@@ -131,27 +139,44 @@ func (r *Run) discardPlan() {
 
 // confirmPlan is the one confirmation that covers every prepared value,
 // including the instruction to stop the old validator before proceeding.
-func (r *Run) confirmPlan() error {
+func (r *Run) confirmPlan(restartOnly bool) error {
 	r.showPlan()
 	r.c.Blank()
 	started := r.st.Get("cutover_started") == "1"
-	if started {
+	switch {
+	case restartOnly:
+		r.c.Println("  The validator keys and config are already in place on this host.")
+		r.c.Println("  Services may already be running. Check their status before proceeding.")
+	case started:
 		r.c.Println("  This cutover already began; the plan is what --resume finishes.")
-	} else {
+	default:
 		r.c.Println("  Nothing on the live node has changed. Answering no removes the staged")
 		r.c.Println("  files and the run state, so the next run starts clean.")
 	}
 	r.c.Blank()
-	r.c.Warn("Stop the old validator before continuing.")
-	r.c.Println("      " + ui.Bold + "systemctl stop monad-bft monad-execution monad-rpc" + ui.Reset)
+	// `stop` alone does not survive a reboot: the old host would come back
+	// as the same validator. `disable --now` stops the units and keeps them
+	// from starting at boot.
+	r.c.Warn("The old validator must be stopped and must stay stopped, across a reboot too.")
+	r.c.Println("  An unreachable host is not proof that it is stopped. On the old validator:")
+	r.c.Println("      " + ui.Bold + "systemctl disable --now monad-bft monad-execution" + ui.Reset + "   (and monad-rpc, if it runs there)")
 	r.c.Blank()
-	ans, err := r.c.Ask("Confirm this plan and proceed with cutover? (y/N)")
+	prompt := "Confirm this plan and proceed with cutover? (y/N)"
+	if restartOnly {
+		prompt = "Start the validator services on this host now? (y/N)"
+	}
+	ans, err := r.c.Ask(prompt)
 	if err != nil {
 		return err
 	}
 	ans = strings.ToLower(strings.TrimSpace(ans))
 	if ans != "y" && ans != "yes" {
-		if started {
+		switch {
+		case restartOnly:
+			return ui.Die("No further changes made. Services may already be running on this host.",
+				"Keep the old validator stopped. Check: systemctl status monad-bft monad-execution",
+				"Finish with: "+r.opt.Argv0+" --resume")
+		case started:
 			return ui.Die("Plan rejected, but the cutover had already begun; nothing more was changed.",
 				"Finish it with: "+r.opt.Argv0+" --resume",
 				"To roll back instead, restore this node's previous identity from: "+r.restoreFrom(),
@@ -168,11 +193,18 @@ func (r *Run) confirmPlan() error {
 
 func (r *Run) cutover() error {
 	r.c.Phase(7, PhasesTotal, "CUTOVER")
-	if r.st.Get("swap_done") != "1" {
-		if err := r.confirmPlan(); err != nil {
-			return err
-		}
-
+	if r.snapshotStatus == "bls-mismatch" && r.st.Get("cutover_started") != "1" {
+		r.discardPlan()
+		return r.blsMismatch()
+	}
+	if err := r.recheckPlan(); err != nil {
+		return err
+	}
+	restartOnly := r.st.Get("swap_done") == "1"
+	if err := r.confirmPlan(restartOnly); err != nil {
+		return err
+	}
+	if !restartOnly {
 		// Every file must still match the checksum recorded when it was
 		// prepared and confirmed, or already be in place from an earlier
 		// attempt, before any service is touched.
@@ -186,8 +218,24 @@ func (r *Run) cutover() error {
 			return err
 		}
 
+		if err := r.checkPassword(); err != nil {
+			return err
+		}
+		if err := r.checkOriginalFiles(); err != nil {
+			return err
+		}
 		// From here on the run mutates the live node: mark it, so a later run
 		// without --resume refuses to start fresh over a half-swapped identity.
+		// The operator may have sat at the prompt for a while: look once more
+		// at everything that can still refuse, while refusing costs nothing.
+		if r.st.Get("cutover_started") != "1" {
+			if err := r.checkUnits(); err != nil {
+				return err
+			}
+			if err := r.observeRPC(); err != nil {
+				return err
+			}
+		}
 		if err := r.st.Set("cutover_started", "1"); err != nil {
 			return err
 		}
@@ -242,6 +290,11 @@ func (r *Run) cutover() error {
 	if err := r.verifyLiveIdentity(); err != nil {
 		return err
 	}
+	if restartOnly {
+		if err := r.checkPassword(); err != nil {
+			return err
+		}
+	}
 	if err := r.unmaskServices(); err != nil {
 		return err
 	}
@@ -249,7 +302,16 @@ func (r *Run) cutover() error {
 	if len(svcs) == 0 {
 		r.c.Warn("Every monad unit was already masked before this run; not starting any.")
 	} else {
-		systemd.Enable(svcs...)
+		// Masking preserves existing boot links. Never change the RPC boot policy.
+		var required []string
+		for _, u := range svcs {
+			if u != "monad-rpc" {
+				required = append(required, u)
+			}
+		}
+		if len(required) > 0 {
+			systemd.Enable(required...)
+		}
 		if err := systemd.Start(r.c.Out, r.c.Err, svcs...); err != nil {
 			return ui.Die("The validator keys are in place, but the services failed to start.",
 				"The swap is done — do NOT re-run the cutover.",
@@ -302,7 +364,7 @@ func (r *Run) maskServices() error {
 	// operator's, and it would then refuse to unmask them.
 	if r.st.Get("mask_observed") != "1" {
 		var pre []string
-		for _, u := range systemd.Units {
+		for _, u := range r.units() {
 			masked, err := systemd.Masked(u)
 			if err != nil {
 				return err
@@ -318,8 +380,8 @@ func (r *Run) maskServices() error {
 			return err
 		}
 	}
-	systemd.Mask(systemd.Units...)
-	for _, u := range systemd.Units {
+	systemd.Mask(r.units()...)
+	for _, u := range r.units() {
 		masked, err := systemd.Masked(u)
 		if err != nil {
 			return err
@@ -328,7 +390,7 @@ func (r *Run) maskServices() error {
 			return ui.Die("Could not mask "+u+" — refusing to start the swap.",
 				"Without a mask, a reboot mid-swap would start this node with a",
 				"half-swapped identity. Nothing has been changed.",
-				"Check: systemctl mask "+strings.Join(systemd.Units, " "))
+				"Check: systemctl mask "+unitList(r.units()))
 		}
 	}
 	if err := r.st.Set("services_masked", "1"); err != nil {
@@ -340,12 +402,12 @@ func (r *Run) maskServices() error {
 
 func (r *Run) stopServices() error {
 	r.c.Step("STOP MONAD SERVICES")
-	if err := systemd.Stop(r.c.Out, systemd.Units...); err != nil {
+	if err := systemd.Stop(r.c.Out, r.units()...); err != nil {
 		return ui.Die("Could not stop all services; refusing to swap files.", "Check systemd, then continue with: "+r.opt.Argv0+" --resume")
 	}
 	r.sleep(time.Second)
 	still := false
-	for _, u := range systemd.Units {
+	for _, u := range r.units() {
 		active, err := systemd.ActiveState(u)
 		if err != nil {
 			return err
@@ -367,7 +429,7 @@ func (r *Run) stopServices() error {
 func (r *Run) unmaskServices() error {
 	pre := premasked(r.st.Get("premasked_units"))
 	var failed []string
-	for _, u := range systemd.Units {
+	for _, u := range r.units() {
 		if pre[u] {
 			continue
 		}
@@ -415,12 +477,34 @@ func (r *Run) verifyLiveIdentity() error {
 	return nil
 }
 
+// Recheck keys on every verification retry, even after export. The operator
+// may have edited node.toml since starting the validator.
+func (r *Run) checkMigratedKeys() error {
+	for _, k := range []struct{ path, want, label string }{
+		{r.p.SecpKey, r.st.Get("staged_secp_sha"), "The SECP key"},
+		{r.p.BlsKey, r.st.Get("staged_bls_sha"), "The BLS key"},
+	} {
+		fi, err := os.Lstat(k.path)
+		if err != nil || !fi.Mode().IsRegular() || !state.Sha64(k.want) || place.FileSHA(k.path) != k.want {
+			return ui.Die(k.label+" at "+k.path+" is not the file this migration placed; no backup of it is exported.",
+				"The validator services are running on this host. Do not restore the full-node",
+				"backup and do not start the old validator.",
+				"Compare the key's public key with the plan in the run log under "+r.p.LogDir+",",
+				"put the migrated key back if it was replaced, then run: "+r.opt.Argv0+" --resume")
+		}
+	}
+	return nil
+}
+
 // startableServices leaves out units the operator had masked before this
 // run, so they are not started either.
 func (r *Run) startableServices() []string {
 	pre := premasked(r.st.Get("premasked_units"))
 	var out []string
-	for _, u := range systemd.Units {
+	for _, u := range r.units() {
+		if u == "monad-rpc" && r.st.Get("rpc_inactive") == "1" {
+			continue
+		}
 		if !pre[u] {
 			out = append(out, u)
 		}
@@ -435,14 +519,23 @@ func (r *Run) verify() error {
 	if err := r.postVerify(); err != nil {
 		return err
 	}
-	r.checkUptimeAPI()
-	if err := r.refreshKeyBackups(); err != nil {
-		return ui.Die("Key backup export failed after an otherwise successful promotion.",
-			"The validator itself is live — nothing else is wrong. Previous backup",
-			"copies are preserved as *.bak in "+r.p.BackupRoot+".",
-			"Retry just this export with: "+r.opt.Argv0+" --resume")
+	if err := r.checkMigratedKeys(); err != nil {
+		return err
 	}
-	r.refreshPubkeyList()
+	r.checkUptimeAPI()
+	// A pending sync retries verification, not an already completed export.
+	if r.st.Get("backups_exported") != "1" {
+		if err := r.refreshKeyBackups(); err != nil {
+			return ui.Die("Key backup export failed after cutover.",
+				"Check sync and participation independently. Previous backup",
+				"copies are preserved as *.bak in "+r.p.BackupRoot+".",
+				"Retry verification and export with: "+r.opt.Argv0+" --resume")
+		}
+		r.refreshPubkeyList()
+		if err := r.st.Set("backups_exported", "1"); err != nil {
+			return err
+		}
+	}
 	if !r.verifyPending {
 		return r.st.Set("last_step", "8")
 	}
@@ -459,9 +552,13 @@ func (r *Run) postVerify() error {
 	r.sleep(r.p.HealthWait)
 	pre := premasked(r.st.Get("premasked_units"))
 	resume := r.opt.Argv0 + " --resume"
-	for _, u := range systemd.Units {
+	for _, u := range r.units() {
 		if u == "monad-rpc" && pre[u] {
 			r.c.Println("  monad-rpc was masked before this run; left unchanged.")
+			continue
+		}
+		if u == "monad-rpc" && r.st.Get("rpc_inactive") == "1" {
+			r.c.Println("  monad-rpc was inactive before migration. Startup is managed by the operator.")
 			continue
 		}
 		if pre[u] && !systemd.IsActive(u) {
@@ -484,20 +581,9 @@ func (r *Run) postVerify() error {
 	// in, and if it still has not caught up, say so rather than declaring
 	// success.
 	r.verifyPending = false
+	r.syncSkipped = false
 	haveStatus := monad.Have("monad-status")
 	var rpcCfg rpcsync.Config
-	if !haveStatus {
-		// After cutover the node's RPC answers only once state sync is done,
-		// so an unverified reading inside the window is retried like a
-		// not-yet-synced status.
-		cfg, err := rpcSyncConfig(r.p, r.network)
-		if err != nil {
-			r.verifyPending = true
-			r.c.Warn("Sync could not be confirmed: " + err.Error())
-			return nil
-		}
-		rpcCfg = cfg
-	}
 	limit := r.p.SyncWait
 	deadline := time.Now().Add(limit)
 	var status string
@@ -510,15 +596,40 @@ func (r *Run) postVerify() error {
 			break
 		}
 		if haveStatus {
-			status, _, _ = monad.StatusWithin(timeout)
-			if status == "in-sync" {
+			reading, _, ok := monad.StatusWithin(timeout)
+			if !ok {
+				r.c.Warn(statusFallback)
+				haveStatus = false
+			} else if reading == "in-sync" {
 				r.c.OK("Node is in-sync")
 				return nil
+			} else {
+				status = reading
 			}
-		} else {
+		}
+		if !haveStatus {
+			if rpcCfg.Local == "" {
+				cfg, err := rpcSyncConfig(r.p, r.network)
+				if err != nil {
+					r.verifyPending = true
+					r.c.Warn("Sync could not be confirmed: " + err.Error())
+					return nil
+				}
+				rpcCfg = cfg
+			}
 			res := rpcsync.Verify(rpcCfg)
 			if res.Verdict == rpcsync.InSync {
 				r.c.OK("Node is in-sync")
+				return nil
+			}
+			// Never turn a failed sync reading into an approval on a later poll.
+			if status == "" && noSyncSource(res) {
+				if r.st.Get("sync_skipped") == "1" {
+					r.syncSkipped = true
+					return nil
+				}
+				r.verifyPending = true
+				r.pendingWhy = []string{noSyncMessage, "Start monad-rpc or install monad-status, then run: " + resume}
 				return nil
 			}
 			status = res.Detail
@@ -703,6 +814,9 @@ func (r *Run) refreshPubkeyList() {
 
 // ── done ─────────────────────────────────────────────────────────────
 
+// ErrVerificationPending distinguishes a completed swap from confirmed sync.
+var ErrVerificationPending = errors.New("sync verification pending")
+
 func (r *Run) finish() error {
 	for _, f := range []string{r.d.SecpNew, r.d.BlsNew, r.d.TomlNew} {
 		_ = os.Remove(f)
@@ -715,12 +829,20 @@ func (r *Run) finish() error {
 		r.c.Blank()
 		r.c.Warn(ui.Bold + "CUTOVER COMPLETE — VERIFICATION PENDING" + ui.Reset)
 		r.c.Println("  The validator keys and config are in place and the services are")
+		if len(r.pendingWhy) > 0 {
+			r.c.Println("  running.")
+			for _, l := range r.pendingWhy {
+				r.c.Println("  " + l)
+			}
+			r.c.Blank()
+			return ErrVerificationPending
+		}
 		r.c.Println("  running. The node has not reported in-sync yet, which is normal for")
 		r.c.Println("  a short while after a migration.")
 		r.c.Blank()
-		r.c.Println("  Nothing to do now. Re-check when you want:  " + ui.Bold + r.opt.Argv0 + " --resume" + ui.Reset)
+		r.c.Println("  Re-check sync before closing the migration:  " + ui.Bold + r.opt.Argv0 + " --resume" + ui.Reset)
 		r.c.Blank()
-		return nil
+		return ErrVerificationPending
 	}
 
 	r.st.Clear()
@@ -730,6 +852,11 @@ func (r *Run) finish() error {
 	r.c.Println(ui.Green + "════════════════════════════════════════════════════════════" + ui.Reset)
 
 	r.c.Blank()
+	if r.syncSkipped {
+		r.c.Warn("Sync verification skipped by operator. Verify sync and consensus participation independently.")
+	} else {
+		r.c.Println("  Services and sync verified. Confirm consensus participation independently.")
+	}
 	r.c.Println(ui.Bold + "NODE STATUS" + ui.Reset)
 	r.c.Println("journalctl -fu monad-bft")
 

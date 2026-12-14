@@ -17,6 +17,7 @@ import (
 	"github.com/s0urledd/monad-failover-go/internal/nodeconf"
 	"github.com/s0urledd/monad-failover-go/internal/paths"
 	"github.com/s0urledd/monad-failover-go/internal/place"
+	"github.com/s0urledd/monad-failover-go/internal/record"
 	"github.com/s0urledd/monad-failover-go/internal/rpcsync"
 	"github.com/s0urledd/monad-failover-go/internal/state"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
@@ -64,6 +65,8 @@ type Run struct {
 	foundSeq      uint64
 	foundKnown    bool
 	verifyPending bool
+	syncSkipped   bool     // actual outcome of the latest check
+	pendingWhy    []string // what is missing, when sync cannot be confirmed at all
 	cachedIP      string
 	detectedIP    string // what the host reports, for comparison with --public-ip
 	enteredIP     string // typed by the operator when detection failed
@@ -199,7 +202,7 @@ func (r *Run) Promote() error {
 		case err != nil:
 			return err
 		default:
-			r.c.OK(fmt.Sprintf("Resuming from step %d", res.LastStep+1))
+			r.c.OK(fmt.Sprintf("Resuming from step %d", min(res.LastStep+1, PhasesTotal)))
 			r.noteIgnoredFlags(res.LastStep)
 			r.network, r.newSeq = res.Network, res.NewSeq
 			r.secpPub, r.blsPub = res.SecpPub, res.BlsPub
@@ -216,14 +219,26 @@ func (r *Run) Promote() error {
 		}
 	}
 
-	// A resume can be hours old. While the cutover has not begun, the node's
-	// health is worth re-reading rather than trusting the earlier result.
-	if r.opt.Resume && r.st.Get("cutover_started") != "1" {
-		if err := r.checkSync(); err != nil {
+	// Consent belongs to a single migration. An interruption before step
+	// one was saved must not authorize the next fresh run.
+	if !r.opt.Resume && r.st.Get("sync_skipped") == "1" {
+		if err := r.st.Set("sync_skipped", ""); err != nil {
 			return err
 		}
 	}
-
+	if r.st.Get("cutover_started") == "1" {
+		r.syncSkipped = r.st.Get("sync_skipped") == "1"
+	} else {
+		// Before cutover, recheck a resumed plan against current sync sources.
+		if r.opt.Resume {
+			if err := r.checkSync(); err != nil {
+				return err
+			}
+		}
+		if _, err := record.Inspect(r.p.NodeToml); err != nil {
+			return ui.Die(err.Error(), "Nothing has been changed.")
+		}
+	}
 	if r.todo(1) {
 		r.c.Phase(1, PhasesTotal, "PREFLIGHT")
 		if err := r.checkSync(); err != nil {
@@ -263,6 +278,11 @@ func (r *Run) Promote() error {
 		}
 	}
 
+	if r.opt.Resume && !r.todo(3) && r.st.Get("cutover_started") != "1" {
+		if err := r.checkOriginalFiles(); err != nil {
+			return err
+		}
+	}
 	if r.todo(4) {
 		if err := r.importKeys(); err != nil {
 			return err
@@ -287,10 +307,9 @@ func (r *Run) Promote() error {
 		}
 	}
 
-	if r.todo(8) {
-		if err := r.verify(); err != nil {
-			return err
-		}
+	// A crash can leave step 8 recorded before finish clears the state.
+	if err := r.verify(); err != nil {
+		return err
 	}
 
 	return r.finish()
@@ -326,30 +345,39 @@ func (r *Run) todo(n int) bool {
 
 // ── phases 1–3 ───────────────────────────────────────────────────────
 
+const statusFallback = "monad-status could not verify sync. Checking the local RPC against public references."
+
 func (r *Run) checkSync() error {
 	r.c.Step("NODE SYNC CHECK")
-	if monad.Have("monad-status") {
-		status, diff, _ := monad.Status()
+	if status, diff, ok := monad.Status(); ok {
 		if status == "in-sync" {
-			if diff == "" {
-				diff = "0"
-			}
 			r.c.OK("Node: in-sync (block difference: " + diff + ")")
 			return nil
 		}
-		if status == "" {
-			status = "unknown"
-		}
 		return ui.Die("Node is " + status + ". Must be fully synced before promotion.")
 	}
-	// Without monad-status the node's own RPC is compared with the public
-	// RPCs of its network. Nothing is asked of the operator: a node that
-	// cannot be compared is not assumed to be in sync.
+	if monad.Have("monad-status") {
+		r.c.Warn(statusFallback)
+	}
 	cfg, err := rpcSyncConfig(r.p, r.network)
 	if err != nil {
 		return err
 	}
 	res := rpcsync.Verify(cfg)
+	if noSyncSource(res) {
+		r.c.Warn(noSyncMessage)
+		if r.st.Get("sync_skipped") != "1" {
+			r.c.Println("  A node that is behind misses rounds until it catches up.")
+			if !r.c.ConfirmYN("Continue without the sync check?") {
+				return ui.Die("Sync check required. Start monad-rpc or install monad-status before retrying.")
+			}
+			if err := r.st.Set("sync_skipped", "1"); err != nil {
+				return err
+			}
+		}
+		r.syncSkipped = true
+		return nil
+	}
 	switch res.Verdict {
 	case rpcsync.InSync:
 		r.c.OK(fmt.Sprintf("Node: in-sync (block difference: %d)", res.Behind))
@@ -358,7 +386,7 @@ func (r *Run) checkSync() error {
 		return ui.Die("Node is not in sync: "+res.Detail+".", "Must be fully synced before promotion.")
 	}
 	return ui.Die("Sync could not be verified: "+res.Detail+".",
-		"monad-status is not installed, so the node's RPC at "+r.p.RPCLocal+" is compared",
+		"The node's RPC at "+r.p.RPCLocal+" is compared",
 		"with the public RPCs of the network. Make both reachable, or install",
 		"monad-status, then re-run.")
 }
@@ -836,6 +864,13 @@ func (r *Run) chooseSeq() error {
 	body, fetchErr := foundation.Fetch(r.p.FoundationBase, r.network)
 	res, note := foundation.Lookup(body, fetchErr, r.network, r.secpPub, r.blsPub, r.p.FoundationMaxAge, r.now())
 	r.snapshotName = res.Name
+	if note == foundation.NoteBLSMismatch {
+		// Almost always two backups of different validators. There is no
+		// way to continue with it; the plan is dropped so the next run
+		// starts clean instead of resuming into the same refusal.
+		r.discardPlan()
+		return r.blsMismatch()
+	}
 	if note == "" {
 		r.foundSeq, r.foundKnown = res.Seq, true
 		r.snapshotStatus = "found"
@@ -954,17 +989,21 @@ func (r *Run) signRecord() error {
 		r.c.Println("  The name record will carry " + r.ip + ". Peers must reach this node there.")
 	}
 
+	layout, err := record.Inspect(r.d.TomlNew)
+	if err != nil {
+		return ui.Die(err.Error())
+	}
 	if err := nodeconf.SanitizePlaceholders(r.d.TomlNew); err != nil {
 		return err
 	}
 	r.c.OK("Placeholders sanitized")
 
 	r.c.Step("SIGN NAME RECORD (seq " + r.newSeq + ")")
-	out, err := r.tools.SignNameRecord(r.ip, r.newSeq, r.d.SecpNew)
+	out, err := r.tools.SignNameRecord(r.ip, r.newSeq, r.d.SecpNew, layout.LegacyUDP)
 	if err != nil {
 		return err
 	}
-	signed, warning, err := monad.ParseSignerOutput(out, r.newSeq)
+	signed, warning, err := monad.ParseEndpoint(out, r.newSeq, layout.LegacyUDP)
 	if err != nil {
 		return err
 	}
@@ -979,8 +1018,12 @@ func (r *Run) signRecord() error {
 	r.selfAddress, r.selfAuthPort, r.selfSeq, r.selfSig = signed.Address, signed.AuthPort, signed.Seq, signed.Sig
 
 	r.c.Step("PATCH node.toml")
+	address := signed.Address
+	if layout.Split {
+		address = r.ip
+	}
 	for _, e := range []struct{ k, v string }{
-		{"self_address", `"` + signed.Address + `"`},
+		{"self_address", `"` + address + `"`},
 		{"self_auth_port", signed.AuthPort},
 		{"self_record_seq_num", signed.Seq},
 		{"self_name_record_sig", `"` + signed.Sig + `"`},
@@ -989,7 +1032,7 @@ func (r *Run) signRecord() error {
 			return err
 		}
 	}
-	for _, kv := range [][2]string{{"self_address", signed.Address}, {"self_auth_port", signed.AuthPort}, {"self_record_seq_num", signed.Seq}, {"self_name_record_sig", signed.Sig}} {
+	for _, kv := range [][2]string{{"self_address", address}, {"self_auth_port", signed.AuthPort}, {"self_record_seq_num", signed.Seq}, {"self_name_record_sig", signed.Sig}} {
 		value, err := nodeconf.ReadValue(r.d.TomlNew, kv[0], "peer_discovery")
 		if err != nil || value != kv[1] {
 			return ui.Die("Staged config does not match signer output: " + kv[0])
