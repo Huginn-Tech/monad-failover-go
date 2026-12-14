@@ -172,16 +172,14 @@ func (r *Run) cutover() error {
 	if r.snapshotStatus == "bls-mismatch" {
 		return ui.Die("Saved plan has a BLS mismatch. Review the validator identity before recovery.")
 	}
-	if r.st.Get("swap_done") != "1" {
-		if r.st.Get("cutover_started") != "1" {
-			if err := r.recheckPlan(); err != nil {
-				return err
-			}
-		}
-		if err := r.confirmPlan(); err != nil {
-			return err
-		}
-
+	if err := r.recheckPlan(); err != nil {
+		return err
+	}
+	if err := r.confirmPlan(); err != nil {
+		return err
+	}
+	restartOnly := r.st.Get("swap_done") == "1"
+	if !restartOnly {
 		// Every file must still match the checksum recorded when it was
 		// prepared and confirmed, or already be in place from an earlier
 		// attempt, before any service is touched.
@@ -195,6 +193,9 @@ func (r *Run) cutover() error {
 			return err
 		}
 
+		if err := r.checkPassword(); err != nil {
+			return err
+		}
 		// From here on the run mutates the live node: mark it, so a later run
 		// without --resume refuses to start fresh over a half-swapped identity.
 		if r.st.Get("cutover_started") != "1" {
@@ -252,15 +253,17 @@ func (r *Run) cutover() error {
 			return err
 		}
 	} else {
-		if err := r.confirmPlan(); err != nil {
-			return err
-		}
 		r.c.OK("Files were already swapped by an earlier attempt; bringing services up")
 	}
 
 	// ── 7b: unmask and start (resumable on its own) ──
 	if err := r.verifyLiveIdentity(); err != nil {
 		return err
+	}
+	if restartOnly {
+		if err := r.checkPassword(); err != nil {
+			return err
+		}
 	}
 	if err := r.unmaskServices(); err != nil {
 		return err
@@ -269,7 +272,16 @@ func (r *Run) cutover() error {
 	if len(svcs) == 0 {
 		r.c.Warn("Every monad unit was already masked before this run; not starting any.")
 	} else {
-		systemd.Enable(svcs...)
+		// Masking preserves existing boot links. Never change the RPC boot policy.
+		var required []string
+		for _, u := range svcs {
+			if u != "monad-rpc" {
+				required = append(required, u)
+			}
+		}
+		if len(required) > 0 {
+			systemd.Enable(required...)
+		}
 		if err := systemd.Start(r.c.Out, r.c.Err, svcs...); err != nil {
 			return ui.Die("The validator keys are in place, but the services failed to start.",
 				"The swap is done — do NOT re-run the cutover.",
@@ -329,6 +341,18 @@ func (r *Run) maskServices() error {
 			}
 			if masked {
 				pre = append(pre, u)
+			}
+		}
+		active, err := systemd.ActiveState("monad-rpc")
+		if err != nil {
+			return err
+		}
+		if active != "active" && active != "inactive" && active != "failed" {
+			return ui.Die("RPC is changing state. Wait for it to settle before resuming.")
+		}
+		if active != "active" {
+			if err := r.st.Set("rpc_inactive", "1"); err != nil {
+				return err
 			}
 		}
 		if err := r.st.Set("premasked_units", strings.Join(pre, " ")); err != nil {
@@ -441,6 +465,9 @@ func (r *Run) startableServices() []string {
 	pre := premasked(r.st.Get("premasked_units"))
 	var out []string
 	for _, u := range systemd.Units {
+		if u == "monad-rpc" && r.st.Get("rpc_inactive") == "1" {
+			continue
+		}
 		if !pre[u] {
 			out = append(out, u)
 		}
@@ -463,13 +490,19 @@ func (r *Run) verify() error {
 			"Do not start the old validator. Preserve the saved state and follow docs/recovery.md.")
 	}
 	r.checkUptimeAPI()
-	if err := r.refreshKeyBackups(); err != nil {
-		return ui.Die("Key backup export failed after cutover.",
-			"Check sync and participation independently. Previous backup",
-			"copies are preserved as *.bak in "+r.p.BackupRoot+".",
-			"Retry verification and export with: "+r.opt.Argv0+" --resume")
+	// A pending sync retries verification, not an already completed export.
+	if r.st.Get("backups_exported") != "1" {
+		if err := r.refreshKeyBackups(); err != nil {
+			return ui.Die("Key backup export failed after cutover.",
+				"Check sync and participation independently. Previous backup",
+				"copies are preserved as *.bak in "+r.p.BackupRoot+".",
+				"Retry verification and export with: "+r.opt.Argv0+" --resume")
+		}
+		r.refreshPubkeyList()
+		if err := r.st.Set("backups_exported", "1"); err != nil {
+			return err
+		}
 	}
-	r.refreshPubkeyList()
 	if !r.verifyPending {
 		return r.st.Set("last_step", "8")
 	}
@@ -489,6 +522,10 @@ func (r *Run) postVerify() error {
 	for _, u := range systemd.Units {
 		if u == "monad-rpc" && pre[u] {
 			r.c.Println("  monad-rpc was masked before this run; left unchanged.")
+			continue
+		}
+		if u == "monad-rpc" && r.st.Get("rpc_inactive") == "1" {
+			r.c.Println("  monad-rpc was inactive before migration. Left stopped.")
 			continue
 		}
 		if pre[u] && !systemd.IsActive(u) {
@@ -730,6 +767,9 @@ func (r *Run) refreshPubkeyList() {
 
 // ── done ─────────────────────────────────────────────────────────────
 
+// ErrVerificationPending distinguishes a completed swap from confirmed sync.
+var ErrVerificationPending = errors.New("sync verification pending")
+
 func (r *Run) finish() error {
 	for _, f := range []string{r.d.SecpNew, r.d.BlsNew, r.d.TomlNew} {
 		_ = os.Remove(f)
@@ -747,7 +787,7 @@ func (r *Run) finish() error {
 		r.c.Blank()
 		r.c.Println("  Re-check sync before closing the migration:  " + ui.Bold + r.opt.Argv0 + " --resume" + ui.Reset)
 		r.c.Blank()
-		return nil
+		return ErrVerificationPending
 	}
 
 	r.st.Clear()

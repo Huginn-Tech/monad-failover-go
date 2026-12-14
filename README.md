@@ -37,7 +37,7 @@ before 1.0.
 - A synced full node with the standard Monad setup and `KEYSTORE_PASSWORD`
   set in `/home/monad/.env`. Sync is read from `monad-status`; without it,
   the node's RPC on port 8080 is compared with the Foundation's public RPCs
-  of the network, which must both be reachable.
+  of the network. The local head and at least one public head must advance.
 - Your validator's `secp-backup` and `bls-backup`: the text backups containing
   the secret IKM, not the encrypted `id-secp` / `id-bls` keystores.
   Place them in a private directory of their own on the target (directory
@@ -60,7 +60,7 @@ installing. The digest below belongs to the candidate only.
 
 ```bash
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o monad-failover ./cmd/monad-failover &&
-echo "3c7d0f76455d07476c8e4c253cd5d045bb475d28e5a1fbaf9f6f88dd59e4a6b1  monad-failover" | sha256sum -c - &&
+echo "f82ea6192c9858c8c58ce2ad300f29eacc08bc4c0bca620b0be277129eff1889  monad-failover" | sha256sum -c - &&
 ./monad-failover --version
 ```
 
@@ -79,7 +79,7 @@ Alternatively, download the matching release asset and verify the same digest.
 
 ```bash
 curl -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.4-rc.1/monad-failover &&
-echo "3c7d0f76455d07476c8e4c253cd5d045bb475d28e5a1fbaf9f6f88dd59e4a6b1  monad-failover" | sha256sum -c -
+echo "f82ea6192c9858c8c58ce2ad300f29eacc08bc4c0bca620b0be277129eff1889  monad-failover" | sha256sum -c -
 ```
 
 </details>
@@ -111,7 +111,7 @@ monad-failover --backup-dir /path/to/validator-backups \
 
 | Flag | Effect |
 |---|---|
-| `--dry-run` | Checks only; nothing is changed |
+| `--dry-run` | Checks only. A supplied backup directory must contain both valid backup files |
 | `--backup-dir PATH` | Directory holding the validator's two backup files. The run asks for it if omitted |
 | `--beneficiary 0xADDRESS` | Beneficiary address |
 | `--node-name NAME` | `node_name` taken over from the old validator |
@@ -123,7 +123,9 @@ monad-failover --backup-dir /path/to/validator-backups \
 ## If a run is interrupted
 
 Run `monad-failover --resume`, including after a partial cutover. Do not start
-a fresh migration over an unfinished swap. Logs are in `/var/lib/monad-failover/logs/`.
+a fresh migration over an unfinished swap. Exit code `2` means the swap finished
+but sync is unverified. Retry with `--resume` after the node catches up.
+A completed backup export is skipped on these retries. Logs are in `/var/lib/monad-failover/logs/`.
 
 The saved `/var/lib/monad-failover/backup/failover-<timestamp>/` restores this server's
 original full-node identity. It does not move the validator back to the old
@@ -139,7 +141,9 @@ ports, direct UDP and encrypted TCP are outside this migration profile.
 Before cutover, resume checks the original files against the target backup and
 rechecks the saved sequence and automatically detected IP. A conflicting BLS
 key blocks promotion. Masked BFT and execution units block preparation. A masked
-RPC unit stays masked. Verification checks the placed identity before export.
+RPC unit stays masked. A stopped RPC stays stopped and its boot policy is preserved.
+Before resuming a swap or restart, both keys must open with the current password.
+Verification checks the placed identity before export.
 After an interrupted swap, confirm the old validator
 cannot restart before authorizing service startup again.
 

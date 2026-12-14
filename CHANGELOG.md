@@ -9,6 +9,11 @@
   detected address on resume.
 - Repeat operator confirmation before restarting after a completed swap.
   Verify live files before backup export, including on verification retries.
+- Recheck sequence and key access on interrupted cutovers. Preserve RPC
+  startup policy and leave previously stopped RPC units stopped.
+- Require an advancing RPC reference for fallback sync checks. Return exit
+  code 2 for pending sync and skip completed exports on verification retries.
+- Fail dry runs when a supplied backup directory lacks either valid backup.
 - See docs/testnet-017.md for live acceptance and recovery checks.
 
 ## 0.4.3 — 2026-09-15

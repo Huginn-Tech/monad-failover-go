@@ -1,7 +1,7 @@
 # Recovering an interrupted migration
 
 Start with `monad-failover --resume`. It verifies the saved files, finishes an
-interrupted swap and retries service checks and backup export. Do not manually
+interrupted swap and retries service checks and any unfinished backup export. Do not manually
 start services while the tool reports mismatched keys or config.
 
 ## Common cases
@@ -11,7 +11,7 @@ start services while the tool reports mismatched keys or config.
   the failure and follow the printed start/resume commands. A unit you masked
   before the run is not automatically unmasked. Consensus and execution are
   required; an intentionally masked RPC unit can stay masked.
-- Sync is pending: let the node catch up, then run `--resume` to recheck.
+- Sync is pending (exit code 2): let the node catch up, then run `--resume` to recheck.
 - Backup export failed: preserve the validator backup files you supplied and
   the timestamped `.bak` copies. Fix the reported cause, then run `--resume`.
 
@@ -40,7 +40,7 @@ fails. These are the default installation paths; review any custom paths first.
    ```bash
    exec 9>/var/lib/monad-failover/.lock
    flock -n 9
-   grep -E '^(backup_dir|premasked_units|mask_observed)=' /var/lib/monad-failover/state
+   grep -E '^(backup_dir|premasked_units|mask_observed|rpc_inactive)=' /var/lib/monad-failover/state
    ```
 
    If state is absent or untrusted, use the run log and your own service records.
@@ -112,7 +112,9 @@ fails. These are the default installation paths; review any custom paths first.
    monad-status
    ```
 
-   If none was pre-masked, include `monad-rpc` in these commands. Preserve
+   If RPC was unmasked, include `monad-rpc` in the unmask command.
+   Start it only if previously running. A saved `rpc_inactive=1` means
+   it was stopped. Preserve
    operator masks. Check logs and full-node sync, then release the lock with
    `exec 9>&-`. Retain the archived state and backup until recovery is verified.
 

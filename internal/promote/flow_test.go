@@ -86,7 +86,7 @@ func newHarness(t *testing.T) *harness {
 	t.Setenv("MOCK_LOG", h.log)
 	h.sysPath = os.Getenv("PATH")
 	t.Setenv("PATH", filepath.Join(repoRoot(t), "tests", "mocks")+":"+h.sysPath)
-	for _, k := range []string{"MOCK_PREMASKED", "MOCK_MASK_FAIL", "MOCK_FAIL_START", "MOCK_CRASH_AFTER_START",
+	for _, k := range []string{"MOCK_PREMASKED", "MOCK_RPC_DISABLED", "MOCK_MASK_FAIL", "MOCK_FAIL_START", "MOCK_CRASH_AFTER_START",
 		"MOCK_STATUS", "MOCK_STATUS_AFTER", "MOCK_SEQ_OFFSET", "MOCK_UDP_PORT", "MOCK_SIGNER_OMIT", "MOCK_FAIL_RECOVER_PATH",
 		"MOCK_UNIT_DIR", "MOCK_MISSING_UNIT", "MOCK_STOP_SLEEP", "MOCK_STOP_FAIL", "MOCK_QUERY_FAIL", "MOCK_STATUS_EXIT"} {
 		t.Setenv(k, "")
@@ -173,7 +173,9 @@ func (h *harness) run(stdin string, opt Options) (int, string) {
 		code = 1
 	case !proceed:
 	default:
-		if err := run.Promote(); err != nil {
+		if err := run.Promote(); err == ErrVerificationPending {
+			code = 2
+		} else if err != nil {
 			c.Report(err)
 			code = 1
 		}
@@ -696,13 +698,21 @@ func TestNodeNotYetInSyncReportsPendingNotSuccess(t *testing.T) {
 	t.Setenv("MOCK_STATUS_AFTER", "1")
 	t.Setenv("MOCK_STATUS", "syncing")
 	code, out := h.normalRun()
-	if code != 0 {
+	if code != 2 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	expect(t, out, "Node reports syncing after 0s — not in-sync yet.", "CUTOVER COMPLETE — VERIFICATION PENDING", "Key backups exported")
 	reject(t, out, "VALIDATOR PROMOTION COMPLETE")
 	if h.stateValue("last_step") != "7" {
 		t.Errorf("state should stay at step 7, got %q", h.stateValue("last_step"))
+	}
+	code, out = h.run("", Options{Resume: true})
+	if code != 2 {
+		t.Fatal(out)
+	}
+	reject(t, out, "Key backups exported")
+	if baks, _ := filepath.Glob(filepath.Join(h.p.BackupRoot, "*.bak")); len(baks) > 0 {
+		t.Fatal("repeated backup export")
 	}
 	os.Unsetenv("MOCK_STATUS_AFTER")
 	os.Unsetenv("MOCK_STATUS")
@@ -1628,15 +1638,19 @@ func TestDryRunFailsOnEmptyEnvironment(t *testing.T) {
 	expect(t, out, "missing: "+h.p.NodeToml, "missing: "+h.p.EnvFile, "Preflight failed")
 }
 
-func TestDryRunWarnsOnBackupWithoutIKM(t *testing.T) {
+func TestDryRunFailsOnBackupWithoutIKM(t *testing.T) {
 	h := newHarness(t)
 	h.healthyEnv()
 	os.WriteFile(filepath.Join(h.keys, "bls-backup"), []byte("nothing useful\n"), 0o600)
 	code, out := h.dryRun(h.keys)
-	if code != 0 {
+	if code != 1 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "exists but contains no valid IKM", "Preflight passed")
+	expect(t, out, "exists but contains no valid IKM", "Preflight failed")
+	if code, out := h.dryRun(t.TempDir()); code != 1 {
+		t.Fatal(out)
+	}
+	h.assertServicesUntouched()
 }
 
 func TestStopAndQueryFailuresNeverPlaceFiles(t *testing.T) {
@@ -2039,7 +2053,7 @@ func TestRPCAfterCutoverPendingThenResumeConfirms(t *testing.T) {
 	// node's RPC goes away, as it does while the restarted node syncs
 	h.ep.Local.DownAfter = 4
 	code, out := h.normalRun()
-	if code != 0 {
+	if code != 2 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	expect(t, out, "Node: in-sync (block difference:", "Sync not confirmed via RPC after 0s: local RPC did not answer eth_chainId",
@@ -2141,4 +2155,68 @@ func TestResumeWithChangedDetectedIP(t *testing.T) {
 	}
 	expect(t, out, "Cannot confirm the signed public IP")
 	h.assertServicesUntouched()
+}
+
+func TestStopRetryRejectsSupersededRecord(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	before := h.liveSHAs()
+	t.Setenv("MOCK_STOP_FAIL", "1")
+	if code, out := h.normalRun(); code != 1 || h.stateValue("cutover_started") != "1" {
+		t.Fatal(out)
+	}
+	os.Unsetenv("MOCK_STOP_FAIL")
+	h.ep.Snapshot = testutil.Snapshot(testutil.SnapshotOpts{Seq: "9"})
+	code, out := h.run(resumeStdin, Options{Resume: true})
+	if code != 1 || h.liveSHAs() != before || strings.Contains(h.mockLog(), "systemctl start") {
+		t.Fatal(out)
+	}
+	expect(t, out, "Saved sequence")
+	h.ep.Snapshot = testutil.Snapshot(testutil.SnapshotOpts{Seq: "7"})
+	code, out = h.run(resumeStdin, Options{Resume: true})
+	if code != 1 || h.liveSHAs() != before {
+		t.Fatal(out)
+	}
+	expect(t, out, "sequence regressed")
+}
+
+func TestPasswordChangedBeforeResume(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	before := h.liveSHAs()
+	if code, out := h.run(interruptAtPlan(beneficiary, nodeName, "8"), h.normalOpts()); code != 1 || h.stateValue("last_step") != "6" {
+		t.Fatal(out)
+	}
+	if err := os.WriteFile(h.p.EnvFile, []byte("KEYSTORE_PASSWORD=changed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := h.run(resumeStdin, Options{Resume: true})
+	if code != 1 || h.liveSHAs() != before {
+		t.Fatal(out)
+	}
+	expect(t, out, "KEYSTORE_PASSWORD")
+	h.assertServicesUntouched()
+}
+
+func TestDisabledRPCPreservedOnRetry(t *testing.T) {
+	for _, initial := range []string{"inactive", "active"} {
+		t.Run(initial, func(t *testing.T) {
+			h := newHarness(t)
+			h.healthyEnv()
+			t.Setenv("MOCK_RPC_DISABLED", initial)
+			t.Setenv("MOCK_STOP_FAIL", "1")
+			if code, out := h.normalRun(); code != 1 {
+				t.Fatal(out)
+			}
+			os.Unsetenv("MOCK_STOP_FAIL")
+			code, out := h.run(resumeStdin, Options{Resume: true})
+			if code != 0 {
+				t.Fatal(out)
+			}
+			log := h.mockLog()
+			if strings.Contains(log, "systemctl enable monad-bft monad-execution monad-rpc") || strings.Contains(log, "systemctl start monad-bft monad-execution monad-rpc") != (initial == "active") {
+				t.Fatal(log)
+			}
+		})
+	}
 }

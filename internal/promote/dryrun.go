@@ -170,7 +170,7 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	} else {
 		for _, f := range []string{"secp-backup", "bls-backup"} {
 			path := dir + "/" + f
-			if _, err := os.Stat(path); err == nil {
+			if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() {
 				raw := nodeconf.ExtractIKMFromBackup(path)
 				ikm, ok := nodeconf.ValidateIKM(raw)
 				ui.Zero(raw)
@@ -178,12 +178,12 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 				if ok {
 					c.OK(path + " (valid IKM format)")
 				} else {
-					c.Warn(path + " exists but contains no valid IKM")
-					warns++
+					c.Cross(path + " exists but contains no valid IKM")
+					fails++
 				}
 			} else {
-				c.Warn(path + " not found — manual IKM entry would be required")
-				warns++
+				c.Cross(path + " missing or not a regular file. Check --backup-dir.")
+				fails++
 			}
 		}
 		c.Println("  Compare the derived public keys in the migration plan.")
@@ -209,7 +209,7 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	c.Println("  5. After confirming the old validator is stopped: stop services,")
 	c.Println("     swap the staged keys and config into place (resumable if")
 	c.Println("     interrupted mid-swap), restart as validator")
-	c.Println("  6. Verify every service is active, then re-export fresh key backups")
+	c.Println("  6. Verify required services are active, then re-export fresh key backups")
 
 	c.Blank()
 	c.Bar()

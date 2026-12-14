@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/s0urledd/monad-failover-go/internal/harden"
@@ -78,7 +79,7 @@ func run(args []string) int {
 			opt.Resume = true
 		case "--backup-dir":
 			i++
-			if i >= len(args) || args[i] == "" {
+			if i >= len(args) || args[i] == "" || strings.HasPrefix(args[i], "--") {
 				return fail(ui.Die("--backup-dir requires a value"))
 			}
 			opt.KeySourceDir = args[i]
@@ -161,6 +162,9 @@ func run(args []string) int {
 	}
 	monad.Clear(os.Stdout)
 	if err := r.Promote(); err != nil {
+		if err == promote.ErrVerificationPending {
+			return 2
+		}
 		return fail(err)
 	}
 	return 0

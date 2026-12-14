@@ -16,10 +16,10 @@ modules; every import is from the Go standard library. Concretely, it:
   `systemctl` with argument vectors, never through a shell
 - makes four kinds of outbound requests: `ifconfig.me/ip`, then
   `api.ipify.org`, then `icanhazip.com` (HTTPS, the first valid answer wins)
-  to detect the server's public IPv4 (bypassed with `--public-ip`); Monad Foundation's
+  to detect the server's public IPv4 (compared with an explicit `--public-ip`); Monad Foundation's
   validator snapshot (`bucket.monadinfra.com/validator-data/<network>.json`,
   HTTPS) to read the last published name record sequence for your key, which
-  is used only to suggest a number you can override; when `monad-status` is
+  sets a lower bound for the new sequence; when `monad-status` is
   not installed, JSON-RPC calls (`eth_chainId`, `eth_blockNumber`,
   `eth_syncing`) to this node's own RPC on `127.0.0.1:8080` and to the
   Foundation's public RPCs of the network (`rpc.monad.xyz`,
@@ -28,7 +28,7 @@ modules; every import is from the Go standard library. Concretely, it:
   API (`validator-api.huginn.tech`, operated by Huginn) after cutover for a
   historical view of the validator identity. The lookup includes its public SECP key in
   the URL. As with any HTTPS request, the endpoint also sees the caller's IP.
-  Snapshot and uptime failures do not block migration; failed IP detection
+  A previously verified plan requires a usable snapshot on resume. Failed IP detection
   requires an explicit `--public-ip` before signing can continue
 - reads `/proc/net/tcp` and `/proc/net/tcp6` in the dry run to report RPC
   ports listening on non-loopback addresses
@@ -199,18 +199,19 @@ unique, and its BLS key must match the key you imported. A validator with no
 published record is reported as unknown, never as sequence zero, and a sequence
 outside the range a JSON number carries intact is refused. A conflicting BLS key
 blocks the run. A missing or unusable snapshot permits manual input during
-initial preparation. Before the swap, resume refuses to reuse a previously
+initial preparation. Even after an interrupted stop or swap, resume refuses
+to reuse a previously
 verified sequence if the snapshot can no longer confirm the identity and floor.
 Operator confirmation cannot establish the remote host's state independently.
 
 ## Services active is not the same as validating
 
-After the swap, consensus and execution must report active. RPC must also be
-active unless it was already masked before this run; that operator choice is
-preserved. Missing required services fail with recovery steps. Sync is a
+After the swap, consensus and execution must report active. RPC is restarted and checked
+only if previously active and unmasked. Its boot policy is preserved. Missing required services fail with recovery steps. Sync is a
 separate question and gets a bounded window of its own. If the
 node has not caught up in that window the run reports the cutover as complete
-with verification pending, keeps the resume state, and does not print success.
+with verification pending, keeps the resume state and exits with code 2.
+Retries check the live identity and skip any already completed backup export.
 The monval uptime figure is a 24 hour window keyed on the public key. It does
 not prove that this new server is currently participating. Missing fields or
 an inactive result are advisory and do not prevent key backup export.

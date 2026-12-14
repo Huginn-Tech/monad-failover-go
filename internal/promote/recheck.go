@@ -1,11 +1,14 @@
 package promote
 
 import (
+	"bytes"
+	"os"
 	"path/filepath"
 	"strconv"
 
 	"github.com/s0urledd/monad-failover-go/internal/foundation"
 	"github.com/s0urledd/monad-failover-go/internal/netinfo"
+	"github.com/s0urledd/monad-failover-go/internal/nodeconf"
 	"github.com/s0urledd/monad-failover-go/internal/place"
 	"github.com/s0urledd/monad-failover-go/internal/record"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
@@ -23,18 +26,43 @@ func (r *Run) checkOriginalFiles() error {
 	return nil
 }
 
-func (r *Run) recheckPlan() error {
-	if err := r.checkOriginalFiles(); err != nil {
-		return err
+// A partial swap may already have moved one or more verified files.
+func stagedOrLive(staged, live string) string {
+	if _, err := os.Lstat(staged); os.IsNotExist(err) {
+		return live
 	}
-	if err := r.checkUnits(); err != nil {
-		return err
+	return staged
+}
+
+// Reopen both keystores on resume. The file checksums alone cannot tell
+// whether the password changed between runs.
+func (r *Run) checkPassword() error {
+	pw := nodeconf.LoadKeystorePassword(r.p.EnvFile)
+	defer ui.Zero(pw)
+	if len(pw) == 0 || !bytes.Equal(pw, r.tools.Password) {
+		return ui.Die("KEYSTORE_PASSWORD changed during preparation. Restore the original password before resuming.")
+	}
+	if r.opt.Resume && (r.tools.RecoverPubkey(stagedOrLive(r.d.SecpNew, r.p.SecpKey), "secp") != r.secpPub ||
+		r.tools.RecoverPubkey(stagedOrLive(r.d.BlsNew, r.p.BlsKey), "bls") != r.blsPub) {
+		return ui.Die("Cannot confirm both validator keys with the current KEYSTORE_PASSWORD. Check the password and saved identity before resuming.")
+	}
+	return nil
+}
+
+func (r *Run) recheckPlan() error {
+	if r.st.Get("cutover_started") != "1" {
+		if err := r.checkOriginalFiles(); err != nil {
+			return err
+		}
+		if err := r.checkUnits(); err != nil {
+			return err
+		}
 	}
 	if !r.opt.Resume {
 		return nil
 	}
-	if _, err := record.Inspect(r.d.TomlNew); err != nil {
-		return ui.Die("Cannot validate staged endpoint: " + err.Error())
+	if _, err := record.Inspect(stagedOrLive(r.d.TomlNew, r.p.NodeToml)); err != nil {
+		return ui.Die("Cannot validate saved endpoint: " + err.Error())
 	}
 	if r.ipSource == "detected" {
 		if current := netinfo.DetectPublicIPv4(r.p.IPURLs...); current == "" || current != r.ip {
@@ -44,7 +72,7 @@ func (r *Run) recheckPlan() error {
 	body, fetchErr := foundation.Fetch(r.p.FoundationBase, r.network)
 	res, note := foundation.Lookup(body, fetchErr, r.network, r.secpPub, r.blsPub, r.p.FoundationMaxAge, r.now())
 	if note == foundation.NoteBLSMismatch {
-		return ui.Die(note, "Discard the old plan and verify both validator keys.")
+		return ui.Die(note, "Keep both hosts isolated until the validator identity has been verified.")
 	}
 	if note != "" {
 		if r.foundKnown {
@@ -57,8 +85,13 @@ func (r *Run) recheckPlan() error {
 	if r.foundKnown && res.Seq < r.foundSeq {
 		return ui.Die("The snapshot sequence regressed. Verify the latest published record before resuming.")
 	}
+	if !r.foundKnown || res.Seq > r.foundSeq {
+		if err := r.st.Set("snapshot_seq", strconv.FormatUint(res.Seq, 10)); err != nil {
+			return err
+		}
+	}
 	if err != nil || seq <= res.Seq {
-		return ui.Die("Saved sequence is no longer above the published sequence. Prepare a fresh plan.")
+		return ui.Die("Saved sequence is no longer above the published sequence. If cutover began, follow docs/recovery.md before preparing a new plan.")
 	}
 	r.snapshotStatus, r.snapshotName, r.foundSeq, r.foundKnown = "found", res.Name, res.Seq, true
 	return nil
