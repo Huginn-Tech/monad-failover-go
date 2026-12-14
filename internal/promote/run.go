@@ -65,6 +65,7 @@ type Run struct {
 	foundSeq      uint64
 	foundKnown    bool
 	verifyPending bool
+	pendingWhy    []string // what is missing, when sync cannot be confirmed at all
 	cachedIP      string
 	detectedIP    string // what the host reports, for comparison with --public-ip
 	enteredIP     string // typed by the operator when detection failed
@@ -227,7 +228,7 @@ func (r *Run) Promote() error {
 
 	if r.st.Get("cutover_started") != "1" {
 		if _, err := record.Inspect(r.p.NodeToml); err != nil {
-			return ui.Die(err.Error())
+			return ui.Die(err.Error(), "Nothing has been changed.")
 		}
 	}
 	if r.todo(1) {
@@ -848,7 +849,11 @@ func (r *Run) chooseSeq() error {
 	res, note := foundation.Lookup(body, fetchErr, r.network, r.secpPub, r.blsPub, r.p.FoundationMaxAge, r.now())
 	r.snapshotName = res.Name
 	if note == foundation.NoteBLSMismatch {
-		return ui.Die(note, "Check that bls-backup belongs to the same validator as secp-backup.")
+		// Almost always two backups of different validators. There is no
+		// way to continue with it; the plan is dropped so the next run
+		// starts clean instead of resuming into the same refusal.
+		r.discardPlan()
+		return r.blsMismatch()
 	}
 	if note == "" {
 		r.foundSeq, r.foundKnown = res.Seq, true

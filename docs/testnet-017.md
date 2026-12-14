@@ -1,53 +1,167 @@
-# Manual migration acceptance for Monad v0.17.0
+# Testnet run for Monad v0.17.0: A to B and back
 
-This is a test protocol. No testnet participation is claimed. Use a dedicated
-test identity and two testnet machines. Keep mainnet keys off both machines.
-Do not change node versions until the network operator announces the upgrade.
+What `0.4.4-rc.1` still has to pass before it is released. Nothing here has
+been run on a live network yet: the candidate is checked against the v0.17.0
+sources and against test doubles, not against a real validator.
 
-## Scope
+Two testnet servers and one **test** validator identity. Keep mainnet keys
+off both servers.
 
-The [tagged node](https://github.com/category-labs/monad-bft/blob/v0.17.0/monad-node/src/main.rs#L791-L809)
-checks the configured signature against the key, advertised endpoint and sequence.
-Use the [tagged signer](https://github.com/category-labs/monad-bft/blob/v0.17.0/monad-peer-discovery/examples/sign-name-record.rs#L136-L183)
-with explicit sequence. Supplying --node-config selects the config sequence plus one.
-The [persistent self.toml workflow](https://github.com/category-labs/monad-bft/pull/3308)
-is a separate upstream change. Do not remove self_name_record_sig for this tag.
+- **A**: the validator today.
+- **B**: a synced full node, the target.
 
-## Before the switch
+Why signing is still part of this: at tag v0.17.0 the node compares
+`self_name_record_sig` with the record it rebuilds from `node.toml`
+([main.rs](https://github.com/category-labs/monad-bft/blob/v0.17.0/monad-node/src/main.rs#L791-L809)),
+and automatic signing ([PR 3308](https://github.com/category-labs/monad-bft/pull/3308))
+is not in that tag.
 
-1. Record the tool source revision, binary digest, exact BFT, execution and signer versions,
-   network testnet (10143), public keys, beneficiary, name and advertised ports.
-   Keep private material, process arguments and environment out of evidence.
-2. Follow the [upgrade guide](https://docs.monad.xyz/node-ops/upgrade-instructions/v0.17.0).
-   Verify the target as a synced full node. Check how sync will be measured if RPC is
-   disabled. Do not open public RPC to make the probe pass.
-3. Run go test ./... as an unprivileged user. Exercise docs/reboot-test.md only on a
-   separate disposable system with dummy services. Test interruption between key writes,
-   after config placement and before restart. Verify no mixed identity starts.
-4. Run --dry-run on the target. Exercise combined address and split TCP with and
-   without legacy UDP separately. Compare the signed fields with the staged fields.
-   Reject mixed ports, unsupported extensions and a conflicting SECP/BLS pair.
-   Check that rejection leaves target files and services unchanged.
-5. Confirm the target backup is recoverable. Test --resume with a missing backup,
-   changed target files, changed detected IP and an advanced snapshot sequence.
-   A refusal must precede the first service mutation. Use a fresh plan for corrected inputs.
-6. Compare both keys against trusted independent records. Use a sequence above every
-   value advertised by this identity. A snapshot can lag. Confirm the source is stopped
-   and cannot restart on reboot, orchestration or recovery. Loss of contact is insufficient.
-   If this cannot be established, abort. A higher sequence only updates peer discovery.
+## 1. Record what is being tested
 
-## Acceptance and recovery
+On both servers:
 
-Record UTC times for last source participation, source isolation, confirmation, target
-start, first independent peer observation of the new endpoint and sequence, and first
-confirmed consensus participation. Check both identities after restart and record missed
-rounds or mark them unknown. Local sync and service health alone do not prove participation.
-Keep pending sync as an open incident. Verify backup export and access permissions.
+```bash
+monad-failover --version
+sha256sum /usr/local/bin/monad-failover        # must equal the README checksum
+dpkg -l monad monad-services | tail -2
+grep -E '^(network_name|chain_id)' /home/monad/monad-bft/config/node.toml
+grep -A6 '^\[peer_discovery\]' /home/monad/monad-bft/config/node.toml | grep -v name_record_sig
+```
 
-If a partial switch fails, keep the source isolated. Follow docs/recovery.md or --resume.
-Before any return to the original server, isolate the replacement, verify the original
-identity, sign for its endpoint above the latest sequence and repeat the independent
-checks. Restoring the target's full-node files alone does not transfer the validator back.
+Note the validator's SECP and BLS public keys, beneficiary and `node_name`
+from your own records, and its current sequence:
 
-Release only after the testnet evidence, return migration and interruption results have
-been reviewed. Publish the matching version and reproducible binary digest together.
+```bash
+curl -s https://bucket.monadinfra.com/validator-data/testnet.json |
+  python3 -c 'import json,sys; [print(v["name"], v.get("peer")) for v in json.load(sys.stdin)["validators"] if v["secp"]=="<SECP>"]'
+```
+
+## 2. Prepare B
+
+- Monad 0.17.0 per the [upgrade guide](https://docs.monad.xyz/node-ops/upgrade-instructions/v0.17.0); UDP 8001 open.
+- A way to read sync: `monad-status` installed, or `monad-rpc` running. With
+  neither, the tool stops at the first check and says so. Do not open the
+  RPC to the public for this.
+- The validator's `secp-backup` and `bls-backup` in a private directory
+  (`700`, files `600`), not `/opt/monad/backup`.
+
+## 3. Dry run
+
+```bash
+monad-failover --dry-run --backup-dir /path/to/validator-backups; echo "exit $?"
+```
+
+Pass: `Preflight passed`, exit 0, and these lines: `in-sync (block
+difference: N)`, `unit files can be masked`, both backups `(valid IKM
+format)`. A refusal names the file or unit and the command to run.
+
+## 4. Prepare, inspect, reject
+
+```bash
+monad-failover --backup-dir /path/to/validator-backups
+```
+
+Answer the prompts and stop at `Confirm this plan and proceed with cutover?`.
+In a second shell, compare the plan with what was staged:
+
+```bash
+grep -A6 '^\[peer_discovery\]' /var/lib/monad-failover/staging/node.toml.new | grep -v name_record_sig
+```
+
+Check in the plan: both public keys, the `snapshot` row (name and last
+published sequence), `seq_num`, `beneficiary`, `node_name`, `public ip`, and
+the `node.toml` row against the staged `self_address` / `self_tcp_port`.
+
+Answer `n`. Pass: `Plan rejected — nothing was changed.`, exit 1, and:
+
+```bash
+systemctl is-active monad-bft monad-execution            # still active
+ls /var/lib/monad-failover/staging /var/lib/monad-failover/state 2>&1   # staging empty, no state
+```
+
+## 5. Interrupt before the switch
+
+Run again to the plan prompt and press Ctrl-C. Pass: `Interrupted`, the
+terminal echoes again, and `monad-failover --resume` shows the same plan
+without asking for the inputs. Leave it at the prompt for step 6.
+
+## 6. Switch A to B
+
+On A, and note the UTC time:
+
+```bash
+systemctl disable --now monad-bft monad-execution monad-rpc
+systemctl is-active monad-bft monad-execution; systemctl is-enabled monad-bft monad-execution
+```
+
+Pass on A: `inactive` and `disabled`. Then answer `y` on B.
+
+Pass on B, in this order: `Services masked for the swap`, `Services
+stopped`, `SECP key placed`, `BLS key placed`, `node.toml placed`, `Live
+identity matches what was placed`, `Services started`, `All required
+services active`, `Node is in-sync`, `Key backups exported`, `VALIDATOR
+PROMOTION COMPLETE`, exit 0.
+
+Exit 2 with `CUTOVER COMPLETE — VERIFICATION PENDING` is also a pass for the
+switch; run `monad-failover --resume` until it ends with exit 0.
+
+## 7. Evidence that B is the validator
+
+```bash
+journalctl -u monad-bft --since "-5 min" | tail -20
+systemctl is-active monad-bft monad-execution
+```
+
+And from outside: the step 1 snapshot command now shows B's address and the
+new sequence (the data refreshes about every five minutes), and the
+validator proposes and votes again on [gmonads](https://gmonads.com). Note
+the UTC times of: A stopped, plan confirmed, services started on B, new
+record visible, first participation. Local sync and active units alone do
+not prove participation.
+
+Copy `/var/lib/monad-failover/backup/secp-backup` and `bls-backup` off B.
+
+## 8. Back from B to A
+
+The official [restoration procedure](https://docs.monad.xyz/node-ops/node-recovery/node-migration#restoring-the-original-validator)
+applies: A returns as the target of a second migration.
+
+1. Make A a synced full node again with **its own** keys and `node_name`
+   (new keys, soft or hard reset, sync). It must not start with the
+   validator keys.
+2. Put the validator backups in a private directory on A, and install the
+   same `monad-failover` binary.
+3. Repeat steps 3 to 7 with the roles swapped: dry run on A, stop B with
+   `systemctl disable --now`, run on A with a sequence above the one B
+   published.
+4. Return B to a full node: follow "Restoring this target to its previous
+   full-node identity" in [recovery.md](recovery.md) with B's
+   `failover-*` directory, and check B has its own `node_name` again.
+
+## 9. Interruption during the switch
+
+Only on a disposable server, never on the test validator's only copy:
+[reboot-test.md](reboot-test.md) covers a kill and reboot between the key
+placements. To see that finishing does not depend on outside services, run
+the resume in that test with the snapshot unreachable:
+
+```bash
+FOUNDATION_DATA_BASE=https://127.0.0.1:9 monad-failover --resume
+```
+
+Pass: the override is announced, the swap finishes, the services start.
+
+## Result
+
+| Check | Pass |
+|---|---|
+| Dry run on both servers | exit 0 |
+| Plan matches the staged config and your records | yes |
+| Rejecting the plan leaves the node untouched | yes |
+| A to B: services up as validator, in sync | exit 0 |
+| New record visible in the validator data, participation resumed | time noted |
+| B to A with a higher sequence | exit 0 |
+| B back to a full node with its own name | yes |
+| Kill and reboot mid-switch, then `--resume` | finishes |
+
+Release `0.4.4` only after this table is filled in from a real run.

@@ -146,19 +146,21 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	}
 
 	c.Step("SYSTEMD UNITS")
-	if problems, err := unitProblems(); err != nil {
+	if units, err := checkUnitFiles(); err != nil {
 		c.Cross("cannot query the monad units: " + err.Error())
 		fails++
-	} else if len(problems) > 0 {
-		for _, p := range problems {
+	} else if len(units.problems) > 0 {
+		for _, p := range units.problems {
 			c.Cross(p)
 		}
-		for _, l := range unitAdvice {
-			c.Println("  " + l)
+		if units.unmovable {
+			for _, l := range unitAdvice {
+				c.Println("  " + l)
+			}
 		}
 		fails++
 	} else {
-		c.OK("monad-bft, monad-execution, monad-rpc found; unit files can be masked")
+		c.OK(units.found())
 	}
 
 	warns += checkRPC(c)

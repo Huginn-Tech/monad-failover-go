@@ -338,7 +338,7 @@ func (s Store) ValidateConsistency(backupRoot string) error {
 	cs := s.Get("cutover_started")
 	s1, s2, s3 := s.Get("staged_secp_sha"), s.Get("staged_bls_sha"), s.Get("staged_toml_sha")
 
-	for _, key := range []string{"cutover_started", "rpc_inactive", "backups_exported"} {
+	for _, key := range []string{"cutover_started", "rpc_inactive", "rpc_absent", "backups_exported"} {
 		if err := s.CheckField(key, s.Get(key), flagRe, backupRoot); err != nil {
 			return err
 		}

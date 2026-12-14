@@ -8,9 +8,11 @@ modules; every import is from the Go standard library. Concretely, it:
 
 - reads `KEYSTORE_PASSWORD` from `/home/monad/.env` (by parsing the one line, not
   by executing the file) and reads your `secp-backup` / `bls-backup` files
-- writes only under `/home/monad/monad-bft/config` and its own root-only
-  directory `/var/lib/monad-failover` (resume state, staging, the identity
-  backup, the re-exported key backups and the run logs)
+- writes only under `/home/monad/monad-bft/config`, to
+  `/home/monad/pubkey-secp-bls` (the public-key listing of the install guide)
+  and under its own root-only directory `/var/lib/monad-failover` (resume
+  state, staging, the identity backup, the re-exported key backups and the
+  run logs)
 - manages only the `monad-bft`, `monad-execution` and `monad-rpc` systemd units
 - runs `monad-keystore`, `monad-sign-name-record`, `monad-status` and
   `systemctl` with argument vectors, never through a shell
@@ -28,8 +30,8 @@ modules; every import is from the Go standard library. Concretely, it:
   API (`validator-api.huginn.tech`, operated by Huginn) after cutover for a
   historical view of the validator identity. The lookup includes its public SECP key in
   the URL. As with any HTTPS request, the endpoint also sees the caller's IP.
-  A previously verified plan requires a usable snapshot on resume. Failed IP detection
-  requires an explicit `--public-ip` before signing can continue
+  An unreachable snapshot never blocks a run. When IP detection fails before
+  signing, the run asks for the address (`--public-ip` gives it up front)
 - reads `/proc/net/tcp` and `/proc/net/tcp6` in the dry run to report RPC
   ports listening on non-loopback addresses
 
@@ -118,9 +120,10 @@ grounds. On startup the tool:
 - refuses, rather than silently migrating, any state left by an older version
   under `/home/monad/.monad-failover`: that path is writable by the `monad`
   account, so it is treated as untrusted and left in place for you to inspect;
-- refuses the test-only overrides `MF_STATE_DIR`, `MF_IP_URL` and
-  `MF_UPTIME_API_BASE` in a live (root) run instead of ignoring them, so a
-  stray variable can never be assumed honoured.
+- refuses the test-only overrides `MF_STATE_DIR`, `MF_IP_URL`,
+  `MF_UPTIME_API_BASE`, `MF_RPC_LOCAL_URL` and `MF_RPC_REFERENCE_URLS` in a
+  live (root) run instead of ignoring them, so a stray variable can never be
+  assumed honoured.
 
 Do not remove resume state just to bypass a refusal. If it cannot safely be
 resumed, follow [manual recovery](docs/recovery.md) before starting a fresh run.
@@ -198,20 +201,30 @@ its timestamp must be recent. The entry must match your SECP key exactly and be
 unique, and its BLS key must match the key you imported. A validator with no
 published record is reported as unknown, never as sequence zero, and a sequence
 outside the range a JSON number carries intact is refused. A conflicting BLS key
-blocks the run. A missing or unusable snapshot permits manual input during
-initial preparation. Even after an interrupted stop or swap, resume refuses
-to reuse a previously
-verified sequence if the snapshot can no longer confirm the identity and floor.
+blocks the preparation and removes what was staged. A missing or unusable
+snapshot permits manual input and never blocks a run.
+
+A resume before the cutover begins reads the snapshot again: a published
+sequence the prepared record does not exceed asks for a fresh plan. Once the
+cutover has begun, nothing fetched from outside can stop the run from
+finishing: a half-swapped node that cannot be resumed is the worst outcome,
+and the recorded checksums and the keystore check decide. A resume into an
+unfinished swap still shows a warning above the plan when the network lists a
+sequence the record does not exceed.
 Operator confirmation cannot establish the remote host's state independently.
 
 ## Services active is not the same as validating
 
 After the swap, consensus and execution must report active. RPC is restarted and checked
-only if previously active and unmasked. Its boot policy is preserved. Missing required services fail with recovery steps. Sync is a
+only if it is installed and was active and unmasked before. Its boot policy is preserved. Missing required services fail with recovery steps. Sync is a
 separate question and gets a bounded window of its own. If the
 node has not caught up in that window the run reports the cutover as complete
 with verification pending, keeps the resume state and exits with code 2.
-Retries check the live identity and skip any already completed backup export.
+Before the key backups are exported, the two live keystores must still be the
+files this migration placed; a completed export is not repeated on retries.
+`node.toml` is not checked at that stage: once the validator runs here it is
+the operator's to edit. Without `monad-status` and without a running RPC
+there is nothing to read sync from, and the run says so.
 The monval uptime figure is a 24 hour window keyed on the public key. It does
 not prove that this new server is currently participating. Missing fields or
 an inactive result are advisory and do not prevent key backup export.
@@ -226,11 +239,11 @@ an inactive result are advisory and do not prevent key backup export.
   whose checksum differs from the tagged README.
 - Run `monad-failover --dry-run` first. It performs every preflight check
   read-only and changes nothing.
-- The code is about 3,700 lines under `cmd/` and `internal/`. The parts that
+- The code is about 6,200 lines under `cmd/` and `internal/`. The parts that
   touch secrets, root-owned state and the live node are `internal/state`
   (resume record), `internal/place` (checksummed placement), `internal/monad`
   (the key tools and signer), `internal/netinfo`, `internal/foundation` and
-  `internal/uptime` (the three network requests) and `internal/promote` (the
+  `internal/uptime` and `internal/rpcsync` (the four kinds of network request) and `internal/promote` (the
   flow). `go vet ./...` and `go test ./...` run without root, network or
   systemd.
 

@@ -2,6 +2,7 @@ package promote
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,13 +15,25 @@ import (
 	"github.com/s0urledd/monad-failover-go/internal/ui"
 )
 
-// Check before asking the operator to stop the source. Once a swap has
-// started the originals may legitimately be gone: use the manifest instead.
+// freshPlan is what to do when a prepared plan can no longer be used and
+// nothing on the node has changed yet. It reads the same whether or not the
+// operator has already stopped the old validator.
+func (r *Run) freshPlan() []string {
+	return []string{
+		"Nothing on this node has been changed; the old validator can run again as it was.",
+		"For a fresh plan run " + r.opt.Argv0 + " without --resume and answer y to \"Start fresh?\".",
+	}
+}
+
+// checkOriginalFiles makes sure the identity this run would replace is
+// still the one it backed up. Only before the swap: once it has begun the
+// originals are legitimately gone.
 func (r *Run) checkOriginalFiles() error {
 	for _, name := range []string{"id-secp", "id-bls", "node.toml"} {
 		saved := place.FileSHA(filepath.Join(r.backupDir, name))
 		if saved == "" || saved != place.FileSHA(filepath.Join(r.p.ConfigDir, name)) {
-			return ui.Die("Target identity changed or its backup is unavailable: "+name, "Prepare a fresh plan before stopping the old validator.")
+			return ui.Die("This node's "+name+" changed since it was backed up, or the backup in "+r.backupDir+" is unreadable.",
+				r.freshPlan()...)
 		}
 	}
 	return nil
@@ -34,65 +47,133 @@ func stagedOrLive(staged, live string) string {
 	return staged
 }
 
-// Reopen both keystores on resume. The file checksums alone cannot tell
-// whether the password changed between runs.
+// checkPassword reopens both keystores. The file checksums alone cannot
+// tell whether the password changed between runs, and a node started with
+// a password that does not open its keys does not come up.
 func (r *Run) checkPassword() error {
+	resume := r.opt.Argv0 + " --resume"
 	pw := nodeconf.LoadKeystorePassword(r.p.EnvFile)
 	defer ui.Zero(pw)
 	if len(pw) == 0 || !bytes.Equal(pw, r.tools.Password) {
-		return ui.Die("KEYSTORE_PASSWORD changed during preparation. Restore the original password before resuming.")
+		return ui.Die("KEYSTORE_PASSWORD in "+r.p.EnvFile+" changed while this run was working.",
+			"Restore the value the plan was prepared with, then run: "+resume)
 	}
-	if r.opt.Resume && (r.tools.RecoverPubkey(stagedOrLive(r.d.SecpNew, r.p.SecpKey), "secp") != r.secpPub ||
-		r.tools.RecoverPubkey(stagedOrLive(r.d.BlsNew, r.p.BlsKey), "bls") != r.blsPub) {
-		return ui.Die("Cannot confirm both validator keys with the current KEYSTORE_PASSWORD. Check the password and saved identity before resuming.")
+	if !r.opt.Resume {
+		return nil
+	}
+	for _, k := range []struct{ path, kind, want, label string }{
+		{stagedOrLive(r.d.SecpNew, r.p.SecpKey), "secp", r.secpPub, "the SECP key"},
+		{stagedOrLive(r.d.BlsNew, r.p.BlsKey), "bls", r.blsPub, "the BLS key"},
+	} {
+		switch got := r.tools.RecoverPubkey(k.path, k.kind); {
+		case got == "":
+			return ui.Die("monad-keystore could not open "+k.label+" at "+k.path+".",
+				"Either KEYSTORE_PASSWORD in "+r.p.EnvFile+" is not the one the plan was prepared with,",
+				"or monad-keystore itself is failing. Check both, then run: "+resume)
+		case got != k.want:
+			return ui.Die(k.label+" at "+k.path+" is not the validator key confirmed in the plan.",
+				"Do not start the services. See docs/recovery.md.")
+		}
 	}
 	return nil
 }
 
+// recheckPlan looks again at what a prepared plan depends on, while
+// refusing it still costs nothing.
+//
+// Once the cutover has begun the only way is forward, and finishing must
+// not depend on a third party being reachable: nothing fetched now could
+// change what has to be done, and a half-swapped node that cannot be
+// resumed is the worst outcome there is. From that point the recorded
+// checksums and the keystore check decide.
 func (r *Run) recheckPlan() error {
-	if r.st.Get("cutover_started") != "1" {
-		if err := r.checkOriginalFiles(); err != nil {
-			return err
-		}
-		if err := r.checkUnits(); err != nil {
-			return err
-		}
+	if r.st.Get("cutover_started") == "1" {
+		r.warnIfSuperseded()
+		return nil
+	}
+	if err := r.checkOriginalFiles(); err != nil {
+		return err
+	}
+	if err := r.checkUnits(); err != nil {
+		return err
 	}
 	if !r.opt.Resume {
 		return nil
 	}
 	if _, err := record.Inspect(stagedOrLive(r.d.TomlNew, r.p.NodeToml)); err != nil {
-		return ui.Die("Cannot validate saved endpoint: " + err.Error())
+		return ui.Die(err.Error(), r.freshPlan()...)
 	}
-	if r.ipSource == "detected" {
-		if current := netinfo.DetectPublicIPv4(r.p.IPURLs...); current == "" || current != r.ip {
-			return ui.Die("Cannot confirm the signed public IP on resume. Check the target address and prepare a fresh plan.")
+
+	// The record was signed for an address. A different address now means
+	// the record is wrong; an unreachable detection service means nothing,
+	// and the plan shows the address for the operator to confirm.
+	if r.ipSource == "detected" && r.opt.PublicIP != r.ip {
+		switch current := netinfo.DetectPublicIPv4(r.p.IPURLs...); {
+		case current == "":
+			r.c.Warn("Could not re-detect this server's public IP. The record is signed for " + r.ip + "; confirm it in the plan.")
+		case current != r.ip:
+			return ui.Die("This server's public IP is now "+current+", but the name record was signed for "+r.ip+".",
+				r.freshPlan()...)
 		}
 	}
+
 	body, fetchErr := foundation.Fetch(r.p.FoundationBase, r.network)
 	res, note := foundation.Lookup(body, fetchErr, r.network, r.secpPub, r.blsPub, r.p.FoundationMaxAge, r.now())
-	if note == foundation.NoteBLSMismatch {
-		return ui.Die(note, "Keep both hosts isolated until the validator identity has been verified.")
-	}
-	if note != "" {
-		if r.foundKnown {
-			return ui.Die("Cannot revalidate the saved sequence: "+note, "Retry --resume before stopping the source.")
-		}
-		r.c.Warn("No verified sequence on resume: " + note + ". Check your own records before confirming.")
+	switch {
+	case note == foundation.NoteBLSMismatch:
+		r.discardPlan()
+		return r.blsMismatch()
+	case note != "":
+		// The snapshot is a help, never a dependency: what it said when the
+		// plan was prepared stays in the plan.
+		r.c.Warn("The Foundation snapshot could not be re-read (" + note + "); the plan shows what it said when prepared.")
 		return nil
 	}
 	seq, err := strconv.ParseUint(r.selfSeq, 10, 64)
-	if r.foundKnown && res.Seq < r.foundSeq {
-		return ui.Die("The snapshot sequence regressed. Verify the latest published record before resuming.")
+	if err != nil || seq <= res.Seq {
+		return ui.Die(fmt.Sprintf("The network now lists sequence %d for this validator; the prepared record carries %s.", res.Seq, r.selfSeq),
+			append([]string{"Peers reject a record that is not higher than the last one they saw."}, r.freshPlan()...)...)
 	}
-	if !r.foundKnown || res.Seq > r.foundSeq {
-		if err := r.st.Set("snapshot_seq", strconv.FormatUint(res.Seq, 10)); err != nil {
+	// Only a reading that passed is recorded, and as a whole.
+	r.snapshotStatus, r.snapshotName, r.snapshotNote, r.foundSeq, r.foundKnown = "found", res.Name, "", res.Seq, true
+	for _, kv := range [][2]string{
+		{"snapshot_status", r.snapshotStatus},
+		{"snapshot_name", r.snapshotName},
+		{"snapshot_seq", strconv.FormatUint(res.Seq, 10)},
+		{"snapshot_note", ""},
+	} {
+		if err := r.st.Set(kv[0], kv[1]); err != nil {
 			return err
 		}
 	}
-	if err != nil || seq <= res.Seq {
-		return ui.Die("Saved sequence is no longer above the published sequence. If cutover began, follow docs/recovery.md before preparing a new plan.")
-	}
-	r.snapshotStatus, r.snapshotName, r.foundSeq, r.foundKnown = "found", res.Name, res.Seq, true
 	return nil
+}
+
+// warnIfSuperseded tells the operator, on a resume into an unfinished swap,
+// when the network already lists a sequence the prepared record does not
+// exceed. This node has not run as the validator yet, so such a record came
+// from somewhere else. It is a warning above the plan and nothing more: an
+// unreachable snapshot says nothing, and the operator decides.
+func (r *Run) warnIfSuperseded() {
+	if r.st.Get("swap_done") == "1" {
+		return // from here on the listed record may be this node's own
+	}
+	body, fetchErr := foundation.Fetch(r.p.FoundationBase, r.network)
+	res, note := foundation.Lookup(body, fetchErr, r.network, r.secpPub, r.blsPub, r.p.FoundationMaxAge, r.now())
+	seq, err := strconv.ParseUint(r.selfSeq, 10, 64)
+	if note != "" || err != nil || seq > res.Seq {
+		return
+	}
+	r.c.Warn(fmt.Sprintf("The network now lists sequence %d for this validator; the prepared record carries %s.", res.Seq, r.selfSeq))
+	r.c.Println("  Peers reject a record that is not higher. If another host published that record,")
+	r.c.Println("  answer n below and restore this node from " + r.restoreFrom() + " (docs/recovery.md).")
+}
+
+// blsMismatch is the refusal for keys the snapshot contradicts: the SECP
+// key is listed with a different BLS key. The plan has been discarded.
+func (r *Run) blsMismatch() error {
+	return ui.Die("The Foundation snapshot lists this SECP key with a different BLS key.",
+		"secp-backup and bls-backup most likely belong to different validators.",
+		"The staged keys and the run state were removed; nothing on this node has been changed.",
+		"Check both backup files, then run "+r.opt.Argv0+" again.")
 }

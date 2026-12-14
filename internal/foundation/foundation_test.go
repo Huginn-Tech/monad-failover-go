@@ -86,3 +86,27 @@ func formatInt(n int64) string {
 	}
 	return string(b)
 }
+
+// The bucket names the document's time published_at_ts and generated_at_ts;
+// it used fetched_at_epoch before. Any of them dates the snapshot, and a
+// document with none is not used.
+func TestSnapshotTimestampNames(t *testing.T) {
+	now := time.Now()
+	entry := `"network": "testnet", "chain_id": "10143", "validators": [{"name": "A", "secp": "03aa", "bls": "96bb", "peer": {"record_seq_num": 4}}]}`
+	for name, head := range map[string]string{
+		"published_at_ts":  `{"generated_at": "x", "generated_at_ts": 1, "published_at_ts": ` + itoa(now.Unix()) + `, `,
+		"generated_at_ts":  `{"generated_at_ts": ` + itoa(now.Unix()) + `, `,
+		"fetched_at_epoch": `{"fetched_at_epoch": ` + itoa(now.Unix()) + `, `,
+	} {
+		if res, note := Lookup([]byte(head+entry), nil, "testnet", "03aa", "96bb", time.Hour, now); note != "" || res.Seq != 4 {
+			t.Errorf("%s: seq=%d note=%q", name, res.Seq, note)
+		}
+	}
+	if _, note := Lookup([]byte(`{"generated_at": "2026-12-14 07:35:07 UTC", `+entry), nil, "testnet", "03aa", "96bb", time.Hour, now); note != "snapshot has no usable timestamp" {
+		t.Errorf("no timestamp: note=%q", note)
+	}
+	old := `{"published_at_ts": ` + itoa(now.Add(-48*time.Hour).Unix()) + `, `
+	if _, note := Lookup([]byte(old+entry), nil, "testnet", "03aa", "96bb", 24*time.Hour, now); note != "snapshot is 48h old" {
+		t.Errorf("stale: note=%q", note)
+	}
+}

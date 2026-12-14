@@ -42,6 +42,15 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$IP" && -n "$TCP_PORT" && -n "$SEQ" ]] || { echo "missing args" >&2; exit 1; }
+# MOCK_SIGNER_FAIL exits non-zero; MOCK_SIGNER_KEYSTORE reproduces the real
+# tool's unreadable-keystore answer (a line on stdout, exit 0);
+# MOCK_SIGNER_EXTRA prints one more line, as a signer that signs a field
+# this tool does not know would.
+[[ -z "${MOCK_SIGNER_FAIL:-}" ]] || { echo "mock signer failure" >&2; exit 1; }
+if [[ -n "${MOCK_SIGNER_KEYSTORE:-}" ]]; then
+  echo 'Unable to read private key from keystore file: InvalidPassword'
+  exit 0
+fi
 sig="$(printf 'ab%.0s' $(seq 1 65))"
 
 emit() { case " ${MOCK_SIGNER_OMIT:-} " in *" $1 "*) return 0 ;; esac; echo "$2"; }
@@ -54,3 +63,4 @@ fi
 emit self_record_seq_num "self_record_seq_num = $(( SEQ + ${MOCK_SEQ_OFFSET:-0} ))"
 emit self_auth_port      "self_auth_port = ${AUTH_PORT:-8001}"
 emit self_name_record_sig "self_name_record_sig = \"$sig\""
+if [[ -n "${MOCK_SIGNER_EXTRA:-}" ]]; then echo "$MOCK_SIGNER_EXTRA"; fi

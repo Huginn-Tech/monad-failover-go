@@ -96,11 +96,11 @@ func Snapshot(o SnapshotOpts) string {
 		body = entry + ", " + entry
 	}
 	if o.Truncate {
-		return fmt.Sprintf(`{"chain_id": "%s", "count": 2, "expected_version": "0.16.1", "fetched_at_epoch": %d, "network": "%s", "validators": [%s, {"id": 3, "secp": "02cut`,
-			chain, epoch, net, entry)
+		return fmt.Sprintf(`{"chain_id": "%s", "count": 2, "expected_version": "0.17.0", "generated_at_ts": %d, "published_at_ts": %d, "network": "%s", "validators": [%s, {"id": 3, "secp": "02cut`,
+			chain, epoch, epoch, net, entry)
 	}
-	return fmt.Sprintf(`{"chain_id": "%s", "count": 2, "expected_version": "0.16.1", "fetched_at_epoch": %d, "network": "%s", "validators": [%s]}`,
-		chain, epoch, net, body)
+	return fmt.Sprintf(`{"chain_id": "%s", "count": 2, "expected_version": "0.17.0", "generated_at_ts": %d, "published_at_ts": %d, "network": "%s", "validators": [%s]}`,
+		chain, epoch, epoch, net, body)
 }
 
 // UptimeActive is the default healthy uptime response for secp.

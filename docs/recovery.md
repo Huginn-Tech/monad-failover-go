@@ -4,9 +4,27 @@ Start with `monad-failover --resume`. It verifies the saved files, finishes an
 interrupted swap and retries service checks and any unfinished backup export. Do not manually
 start services while the tool reports mismatched keys or config.
 
+## First: where did the run stop?
+
+What is safe depends on whether the validator has run on this server yet.
+Read it from the state file (as text, never as shell code):
+
+```bash
+grep -E '^(last_step|cutover_started|swap_done)=' /var/lib/monad-failover/state
+```
+
+| State | Meaning | Ways forward |
+|---|---|---|
+| no `cutover_started=1` | Nothing on this node has changed | `--resume`, or run again without `--resume` for a fresh plan. The old validator can run again as it was |
+| `cutover_started=1`, no `swap_done=1` | The switch began; the services are stopped and masked; some files may be placed | `--resume` finishes it. To go back instead, restore this node as described below. The validator never started here, so the old validator can run again as it was |
+| `swap_done=1`, `last_step=6` | The validator keys and config are in place; the services did not start | Fix what stopped them, then `--resume` |
+| `last_step=7` or the services ran | **The validator has run on this server** | `--resume` only. Do not restore the full-node backup below: that takes the validator down, and the old server can only take over again with a newly signed record of a higher sequence |
+
 ## Common cases
 
-- IP detection failed: use `monad-failover --resume --public-ip <target-IPv4>`.
+- IP detection failed before signing: answer the prompt, or use
+  `monad-failover --resume --public-ip <target-IPv4>`. After signing, the
+  address is fixed in the record; a different address needs a fresh plan.
 - Services failed: inspect the named unit with `journalctl -xeu <unit>`, fix
   the failure and follow the printed start/resume commands. A unit you masked
   before the run is not automatically unmasked. Consensus and execution are
@@ -20,7 +38,8 @@ Logs are in `/var/lib/monad-failover/logs/`. The current run's state is
 
 ## Restoring this target to its previous full-node identity
 
-This is a manual alternative when resume cannot finish. It replaces the target's
+This is a manual alternative when resume cannot finish and the validator has
+not run on this server (see the table above). It replaces the target's
 validator identity with the full-node identity saved before cutover. It does
 **not** return the validator role to the old server, undo a published sequence,
 or guarantee the restored node immediately syncs.
@@ -40,7 +59,7 @@ fails. These are the default installation paths; review any custom paths first.
    ```bash
    exec 9>/var/lib/monad-failover/.lock
    flock -n 9
-   grep -E '^(backup_dir|premasked_units|mask_observed|rpc_inactive)=' /var/lib/monad-failover/state
+   grep -E '^(backup_dir|premasked_units|mask_observed|rpc_inactive|rpc_absent)=' /var/lib/monad-failover/state
    ```
 
    If state is absent or untrusted, use the run log and your own service records.
@@ -51,7 +70,8 @@ fails. These are the default installation paths; review any custom paths first.
    the original full-node backups before replacing anything:
 
    ```bash
-   backup=/var/lib/monad-failover/backup/failover-YYYYMMDD-HHMMSS
+   ls -d /var/lib/monad-failover/backup/failover-*
+   backup=/var/lib/monad-failover/backup/failover-YYYYMMDD-HHMMSS-NNNNNNNNNN   # the one this run printed
    config=/home/monad/monad-bft/config
    for file in node.toml id-secp id-bls; do
      test -f "$backup/$file" && test ! -L "$backup/$file" || break
