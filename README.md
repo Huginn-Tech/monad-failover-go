@@ -45,7 +45,7 @@ installed:
 
 ```bash
 curl -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.4-rc.1/monad-failover &&
-echo "bda487f1f0e79f3eb0a510c11f896a39270a14f92e28730fbc3ae75ed91bbdc7  monad-failover" | sha256sum -c - &&
+echo "426911a221b6b70649427c7eeab414b700a924103461df7330603e166109eb44  monad-failover" | sha256sum -c - &&
 install -m 755 monad-failover /usr/local/bin/monad-failover
 ```
 
@@ -101,8 +101,14 @@ above the suggestion. If the data cannot be read, enter the number yourself.
 
 ### Sync check
 
-A dry run warns when `monad-status` is missing, `monad-rpc` is absent or
-inactive and the local RPC port refuses connections.
+The tool accepts `monad-status` reporting `in-sync` with a block difference
+from −50 through 9. An explicit negative status, `n/a` or a difference of
+10 or more blocks stops promotion. If the script is missing, fails to run,
+times out or returns an implausibly negative or incomplete reading, the tool
+checks the local RPC against public references.
+
+A dry run warns when that fallback finds both an inactive or absent
+`monad-rpc` unit and a local port that refuses connections.
 Only then does a migration ask whether to continue without checking sync.
 The tool asks once. Pressing Enter or ending input stops the run. A node
 that is behind misses rounds until it catches up.
@@ -165,7 +171,7 @@ finish.
 | `node.toml` endpoint | `self_address = "IP:8000"`, or `self_address = "IP"` with `self_tcp_port = 8000`; `self_auth_port = 8001` |
 | Not supported | Custom P2P ports, direct UDP, encrypted TCP, key files that are symlinks |
 | `monad-rpc` | Optional. Left as found: not installed, masked or stopped stays that way |
-| Sync check | `monad-status` if installed; otherwise this node's RPC on port 8080 compared with the Foundation's public RPCs. See [Sync check](#sync-check) for the manual exception |
+| Sync check | `monad-status` with local RPC fallback on port 8080. See [Sync check](#sync-check) for the manual exception |
 
 A validator the Foundation lists with a different BLS key than the one in
 your backup stops the preparation: the two backup files almost certainly

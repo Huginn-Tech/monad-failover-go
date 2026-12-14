@@ -113,17 +113,10 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	}
 
 	c.Step("SYNC STATUS")
-	if monad.Have("monad-status") {
-		status, diff, _ := monad.Status()
+	if status, diff, ok := monad.Status(); ok {
 		if status == "in-sync" {
-			if diff == "" {
-				diff = "0"
-			}
 			c.OK("in-sync (block difference: " + diff + ")")
 		} else {
-			if status == "" {
-				status = "unknown"
-			}
 			c.Cross("node is " + status + " — must be in-sync before promotion")
 			fails++
 		}
@@ -131,6 +124,10 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 		c.Cross(err.Error())
 		fails++
 	} else {
+		if monad.Have("monad-status") {
+			c.Warn(statusFallback)
+			warns++
+		}
 		res := rpcsync.Verify(cfg)
 		switch {
 		case noSyncSource(res):
@@ -144,7 +141,7 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 			fails++
 		default:
 			c.Cross("sync could not be verified: " + res.Detail)
-			c.Println("  Without monad-status, the node's RPC at " + p.RPCLocal + " is compared with the")
+			c.Println("  The node's RPC at " + p.RPCLocal + " is compared with the")
 			c.Println("  public RPCs of the network. Make both reachable, or install monad-status.")
 			fails++
 		}

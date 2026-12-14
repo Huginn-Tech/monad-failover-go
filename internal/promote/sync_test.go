@@ -144,3 +144,85 @@ func TestApprovedSkipDoesNotHideStartingRPC(t *testing.T) {
 	expect(t, out, "VERIFICATION PENDING")
 	reject(t, out, syncPrompt, "Sync verification skipped by operator")
 }
+
+func TestStatusFailureUsesRPC(t *testing.T) {
+	for _, cause := range []string{"exit", "invalid difference"} {
+		t.Run(cause, func(t *testing.T) {
+			h := newHarness(t)
+			h.healthyEnv()
+			if cause == "exit" {
+				t.Setenv("MOCK_STATUS_EXIT", "1")
+			} else {
+				t.Setenv("MOCK_BLOCK_DIFF", "-84965953")
+			}
+			h.ep.Local.Head = 10
+			if code, out := h.dryRun(h.keys); code != 1 || !strings.Contains(out, "node is not in sync") {
+				t.Fatal(out)
+			}
+			code, out := h.normalRun()
+			if code != 1 {
+				t.Fatal(out)
+			}
+			expect(t, out, statusFallback, "Node is not in sync")
+			reject(t, out, syncPrompt)
+			h.assertServicesUntouched()
+		})
+	}
+}
+
+func TestUnusableStatusWithStoppedRPCAsksOnce(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	t.Setenv("MOCK_BLOCK_DIFF", "-84965953")
+	h.p.RPCLocal = closedRPC()
+	t.Setenv("MOCK_RPC_STATE", "failed")
+	code, out := h.run("y\n", h.normalOpts())
+	if code != 1 {
+		t.Fatal(out)
+	}
+	reject(t, out, syncPrompt)
+	t.Setenv("MOCK_RPC_STATE", "inactive")
+	// Explicit negative readings cannot reach the manual exception.
+	for _, diff := range []string{"10", "n/a"} {
+		t.Setenv("MOCK_BLOCK_DIFF", diff)
+		code, out = h.run("y\n", h.normalOpts())
+		if code != 1 {
+			t.Fatal(out)
+		}
+		expect(t, out, "Node is out-of-sync")
+		reject(t, out, syncPrompt, statusFallback)
+	}
+	t.Setenv("MOCK_BLOCK_DIFF", "-84965953")
+	code, out = h.dryRun(h.keys)
+	if code != 0 || h.stateExists() {
+		t.Fatal(out)
+	}
+	expect(t, out, noSyncMessage)
+	reject(t, out, syncPrompt)
+	code, out = h.run("y\n"+normalStdin(beneficiary, nodeName, "8"), h.normalOpts())
+	if code != 0 || strings.Count(out, syncPrompt) != 1 {
+		t.Fatal(out)
+	}
+	expect(t, out, "not verified, confirmed by operator", "Sync verification skipped by operator")
+	reject(t, out, "Services and sync verified")
+}
+
+func TestStatusFallbackAfterCutover(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	t.Setenv("MOCK_STATUS_AFTER", "1")
+	t.Setenv("MOCK_BLOCK_DIFF", "-84965953")
+	h.ep.Local.Step = 0
+	code, out := h.normalRun()
+	if code != 2 {
+		t.Fatal(out)
+	}
+	expect(t, out, statusFallback, "VERIFICATION PENDING")
+	reject(t, out, syncPrompt)
+	h.ep.Local.Step = 1
+	code, out = h.run("", Options{Resume: true})
+	if code != 0 {
+		t.Fatal(out)
+	}
+	expect(t, out, statusFallback, "Node is in-sync")
+}

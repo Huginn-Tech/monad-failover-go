@@ -584,18 +584,6 @@ func (r *Run) postVerify() error {
 	r.syncSkipped = false
 	haveStatus := monad.Have("monad-status")
 	var rpcCfg rpcsync.Config
-	if !haveStatus {
-		// After cutover the node's RPC answers only once state sync is done,
-		// so an unverified reading inside the window is retried like a
-		// not-yet-synced status.
-		cfg, err := rpcSyncConfig(r.p, r.network)
-		if err != nil {
-			r.verifyPending = true
-			r.c.Warn("Sync could not be confirmed: " + err.Error())
-			return nil
-		}
-		rpcCfg = cfg
-	}
 	limit := r.p.SyncWait
 	deadline := time.Now().Add(limit)
 	var status string
@@ -608,12 +596,27 @@ func (r *Run) postVerify() error {
 			break
 		}
 		if haveStatus {
-			status, _, _ = monad.StatusWithin(timeout)
-			if status == "in-sync" {
+			reading, _, ok := monad.StatusWithin(timeout)
+			if !ok {
+				r.c.Warn(statusFallback)
+				haveStatus = false
+			} else if reading == "in-sync" {
 				r.c.OK("Node is in-sync")
 				return nil
+			} else {
+				status = reading
 			}
-		} else {
+		}
+		if !haveStatus {
+			if rpcCfg.Local == "" {
+				cfg, err := rpcSyncConfig(r.p, r.network)
+				if err != nil {
+					r.verifyPending = true
+					r.c.Warn("Sync could not be confirmed: " + err.Error())
+					return nil
+				}
+				rpcCfg = cfg
+			}
 			res := rpcsync.Verify(rpcCfg)
 			if res.Verdict == rpcsync.InSync {
 				r.c.OK("Node is in-sync")

@@ -87,7 +87,7 @@ func newHarness(t *testing.T) *harness {
 	h.sysPath = os.Getenv("PATH")
 	t.Setenv("PATH", filepath.Join(repoRoot(t), "tests", "mocks")+":"+h.sysPath)
 	for _, k := range []string{"MOCK_PREMASKED", "MOCK_RPC_DISABLED", "MOCK_MASK_FAIL", "MOCK_FAIL_START", "MOCK_CRASH_AFTER_START",
-		"MOCK_STATUS", "MOCK_STATUS_AFTER", "MOCK_SEQ_OFFSET", "MOCK_UDP_PORT", "MOCK_SIGNER_OMIT", "MOCK_FAIL_RECOVER_PATH",
+		"MOCK_STATUS", "MOCK_BLOCK_DIFF", "MOCK_STATUS_AFTER", "MOCK_SEQ_OFFSET", "MOCK_UDP_PORT", "MOCK_SIGNER_OMIT", "MOCK_FAIL_RECOVER_PATH",
 		"MOCK_UNIT_DIR", "MOCK_MISSING_UNIT", "MOCK_STOP_SLEEP", "MOCK_STOP_FAIL", "MOCK_QUERY_FAIL", "MOCK_STATUS_EXIT"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
@@ -1783,21 +1783,6 @@ func TestStopAndQueryFailuresNeverPlaceFiles(t *testing.T) {
 	}
 }
 
-func TestNonzeroStatusNeverPassesPreflight(t *testing.T) {
-	h := newHarness(t)
-	h.healthyEnv()
-	t.Setenv("MOCK_STATUS_EXIT", "1")
-	code, out := h.normalRun()
-	if code != 1 {
-		t.Fatalf("exit %d: %s", code, out)
-	}
-	h.assertServicesUntouched()
-	code, out = h.dryRun(h.keys)
-	if code != 1 {
-		t.Fatalf("dry run exit %d: %s", code, out)
-	}
-}
-
 func TestAbortPreservesLivePermissions(t *testing.T) {
 	h := newHarness(t)
 	h.healthyEnv()
@@ -2332,12 +2317,14 @@ func TestResumeWithChangedDetectedIP(t *testing.T) {
 		t.Fatal(out)
 	}
 	expect(t, out, "This server's public IP is now 198.51.100.56, but the name record was signed for 198.51.100.55.",
-		`For a fresh plan run monad-failover without --resume and answer y to "Start fresh?".`)
-	h.assertServicesUntouched()
-	// naming the signed address confirms it
-	if code, out := h.run(resumeStdin, Options{Resume: true, PublicIP: "198.51.100.55"}); code != 0 {
-		t.Fatalf("exit %d:\n%s", code, out)
+		"The plan was discarded", "--public-ip <target-IPv4>")
+	if h.stateExists() {
+		t.Fatal("stale IP plan retained")
 	}
+	h.ep.IP = ""
+	_, out = h.run(resumeStdin, Options{Resume: true, PublicIP: "198.51.100.55"})
+	expect(t, out, "No previous run found")
+	h.assertServicesUntouched()
 }
 
 // A resume into a cutover that began but swapped nothing warns when the

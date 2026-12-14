@@ -155,6 +155,6 @@ func noSyncSource(res rpcsync.Result) bool {
 	return err == nil && state == "inactive"
 }
 
-const noSyncMessage = "Cannot verify that this node is in sync: monad-status is not installed and monad-rpc is not running."
+const noSyncMessage = "Cannot verify that this node is in sync: monad-status has no usable reading and monad-rpc is not running."
 
 func unitList(units []string) string { return strings.Join(units, " ") }

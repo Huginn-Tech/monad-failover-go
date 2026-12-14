@@ -32,8 +32,10 @@ Before the cutover begins
   write to node.toml stops the run at signing.
 - `--dry-run` fails when the given backup directory lacks a valid backup
   file. `--backup-dir` followed by another flag is refused.
-- When both sync sources are absent, a dry run warns. A live run asks once
-  before cutover, saves approval and shows it in the plan.
+- Check the block difference before trusting `monad-status`. Retry technical
+  failures over RPC. Explicit negative results still stop promotion.
+- When the script cannot measure sync and local RPC is stopped, a dry run
+  warns. A live run asks once before cutover and shows approval in the plan.
 
 After the cutover has begun
 - A partial swap or a manual start after a failed start can be resumed

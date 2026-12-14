@@ -345,24 +345,20 @@ func (r *Run) todo(n int) bool {
 
 // ── phases 1–3 ───────────────────────────────────────────────────────
 
+const statusFallback = "monad-status could not verify sync. Checking the local RPC against public references."
+
 func (r *Run) checkSync() error {
 	r.c.Step("NODE SYNC CHECK")
-	if monad.Have("monad-status") {
-		status, diff, _ := monad.Status()
+	if status, diff, ok := monad.Status(); ok {
 		if status == "in-sync" {
-			if diff == "" {
-				diff = "0"
-			}
 			r.c.OK("Node: in-sync (block difference: " + diff + ")")
 			return nil
 		}
-		if status == "" {
-			status = "unknown"
-		}
 		return ui.Die("Node is " + status + ". Must be fully synced before promotion.")
 	}
-	// Without monad-status the node's own RPC is compared with the public
-	// RPCs of its network. Only a confirmed absence permits opting out.
+	if monad.Have("monad-status") {
+		r.c.Warn(statusFallback)
+	}
 	cfg, err := rpcSyncConfig(r.p, r.network)
 	if err != nil {
 		return err
@@ -390,7 +386,7 @@ func (r *Run) checkSync() error {
 		return ui.Die("Node is not in sync: "+res.Detail+".", "Must be fully synced before promotion.")
 	}
 	return ui.Die("Sync could not be verified: "+res.Detail+".",
-		"monad-status is not installed, so the node's RPC at "+r.p.RPCLocal+" is compared",
+		"The node's RPC at "+r.p.RPCLocal+" is compared",
 		"with the public RPCs of the network. Make both reachable, or install",
 		"monad-status, then re-run.")
 }

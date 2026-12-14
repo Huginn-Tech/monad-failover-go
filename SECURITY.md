@@ -22,7 +22,7 @@ modules; every import is from the Go standard library. Concretely, it:
   validator snapshot (`bucket.monadinfra.com/validator-data/<network>.json`,
   HTTPS) to read the last published name record sequence for your key, which
   sets a lower bound for the new sequence; when `monad-status` is
-  not installed, JSON-RPC calls (`eth_chainId`, `eth_blockNumber`,
+  missing or fails to provide a usable reading, JSON-RPC calls (`eth_chainId`, `eth_blockNumber`,
   `eth_syncing`) to this node's own RPC on `127.0.0.1:8080` and to the
   Foundation's public RPCs of the network (`rpc.monad.xyz`,
   `rpc-mainnet.monadinfra.com`, `testnet-rpc.monad.xyz`,
@@ -205,8 +205,8 @@ outside the range a JSON number carries intact is refused. A conflicting BLS key
 blocks the preparation and removes what was staged. A missing or unusable
 snapshot permits manual input and never blocks a run.
 
-Before cutover, `--resume` invalidates a plan whose sequence is at or below
-the published sequence. A later snapshot outage cannot revive it. Once the
+Before cutover, `--resume` discards a plan if a new IP detection contradicts
+the signed address or the published sequence reaches the planned value. A later snapshot outage cannot revive it. Once the
 switch begins, the tool can finish placing files without the snapshot or IP
 service. During an unfinished swap a superseded sequence triggers a warning.
 Operator confirmation cannot establish the remote host's state independently.
@@ -219,9 +219,15 @@ separate question and gets a bounded window of its own. If the
 node has not caught up in that window the run reports the cutover as complete
 with verification pending, keeps the resume state and exits with code 2.
 
+A failed comparison can produce a misleading `in-sync` reading when the
+external block number becomes zero. The tool checks the difference against
+the script’s lag threshold (10 blocks) and the RPC check’s local lead limit
+(50 blocks). An explicit negative status, `n/a` or a lag of 10 or more blocks
+cannot be overridden.
+
 The only sync exception requires explicit approval before cutover. It applies
-when `monad-status` is missing, the RPC unit is absent or inactive and the
-local port refuses connections. Approval is saved for this run. If a source
+when `monad-status` is missing or technically inconclusive, the RPC unit is
+absent or inactive and the local port refuses connections. Approval is saved for this run. If a source
 becomes available, its result takes precedence. An active RPC that fails to
 answer cannot be skipped. If both sources remain absent, a previously approved
 run finishes with a warning. Without approval it stays pending after cutover.

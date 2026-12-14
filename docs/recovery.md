@@ -28,7 +28,9 @@ grep -E '^(last_step|cutover_started|swap_done)=' /var/lib/monad-failover/state
 
 - IP detection failed before signing: answer the prompt, or use
   `monad-failover --resume --public-ip <target-IPv4>`. After signing, the
-  address is fixed in the record; a different address needs a fresh plan.
+  address is fixed in the record. If detection reports a different address
+  before cutover, the tool discards the plan. Start a new run without
+  `--resume` and use `--public-ip <target-IPv4>` if detection is wrong.
 - Services failed: inspect the named unit with `journalctl -xeu <unit>`, fix
   the failure and follow the printed start/resume commands. A unit you masked
   before the run is not automatically unmasked. Consensus and execution are

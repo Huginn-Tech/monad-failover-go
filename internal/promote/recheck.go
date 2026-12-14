@@ -126,8 +126,10 @@ func (r *Run) recheckPlan() error {
 		case current == "":
 			r.c.Warn("Could not re-detect this server's public IP. The record is signed for " + r.ip + "; confirm it in the plan.")
 		case current != r.ip:
+			r.discardPlan()
 			return ui.Die("This server's public IP is now "+current+", but the name record was signed for "+r.ip+".",
-				r.freshPlan()...)
+				"The plan was discarded. Run "+r.opt.Argv0+" again without --resume.",
+				"If detection is wrong, specify --public-ip <target-IPv4> on the new run.")
 		}
 	}
 
