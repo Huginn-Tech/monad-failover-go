@@ -243,7 +243,7 @@ an inactive result are advisory and do not prevent key backup export.
 ## Verifying what you run
 
 - Compare `sha256sum /usr/local/bin/monad-failover` against the checksum in the
-  README. The build is reproducible: with Go 1.24.7 on linux/amd64, the
+  README. The build is reproducible: with Go 1.26.12 on linux/amd64, the
   source install in the README yields the same bytes. CI builds
   the release the same way and fails any change where the README checksum and
   the build drift apart, and the release workflow refuses to publish a binary

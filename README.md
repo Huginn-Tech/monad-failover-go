@@ -52,10 +52,11 @@ not yet moved a mainnet validator.
 ## Install
 
 On the target node, as root. The checksum is verified before the binary is
-installed:
+installed. The download goes to a new directory only root can write to:
 
 ```bash
-curl -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.4/monad-failover &&
+cd "$(mktemp -d)" &&
+curl --proto '=https' -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.4/monad-failover &&
 echo "7c4bfbd272e195763094117d92997f4ec9f77fdabe1c148b7a7a034c708ed2fa  monad-failover" | sha256sum -c - &&
 install -m 755 monad-failover /usr/local/bin/monad-failover
 ```
@@ -63,7 +64,7 @@ install -m 755 monad-failover /usr/local/bin/monad-failover
 <details>
 <summary>Build from source instead</summary>
 
-With Go 1.24.7 on Linux. The build is reproducible: it gives the same
+With Go 1.26.12 on Linux. The build is reproducible: it gives the same
 checksum as the release binary.
 
 ```bash
