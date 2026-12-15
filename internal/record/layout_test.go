@@ -40,6 +40,13 @@ func TestInspect(t *testing.T) {
 		{"tcp port", "[peer_discovery]\n" + addr + "self_tcp_port=9000", Layout{}, "self_tcp_port is 9000, expected 8000"},
 		{"combined port", "[peer_discovery]\nself_address = \"192.0.2.1:9000\"", Layout{}, "self_address port is 9000, expected 8000"},
 		{"quoted key", "[peer_discovery]\n" + addr + "\"self_tcp_port\" = 8000", Layout{}, "quoted key"},
+
+		// a refusal quotes the file: no escape sequence, no endless value
+		{"escape in auth port", "[peer_discovery]\n" + addr + "self_auth_port = \x1b[2J9", Layout{}, "self_auth_port is [2J9, expected 8001"},
+		{"escape in tcp port", "[peer_discovery]\n" + addr + "self_tcp_port = 9\x1b]0;x\x07", Layout{}, "self_tcp_port is 9]0;x, expected 8000"},
+		{"escape in udp port", "[peer_discovery]\n" + addr + "self_tcp_port = 8000\nself_udp_port = \x1b[1m7", Layout{}, "self_udp_port is [1m7, expected 8000"},
+		{"escape in address port", "[peer_discovery]\nself_address = \"192.0.2.1:\x1b[31m9000\"", Layout{}, "self_address port is [31m9000, expected 8000"},
+		{"endless port", "[peer_discovery]\n" + addr + "self_tcp_port = " + strings.Repeat("9", 500), Layout{}, "self_tcp_port is " + strings.Repeat("9", 64) + ", expected 8000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := filepath.Join(t.TempDir(), "node.toml")

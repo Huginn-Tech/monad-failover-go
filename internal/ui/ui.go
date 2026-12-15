@@ -140,7 +140,7 @@ func (c *Console) Header(version string) {
 	fmt.Fprintln(c.Out)
 	fmt.Fprintln(c.Out, "┌───────────────────────────────────────────────────────────")
 	fmt.Fprintf(c.Out, "│  %s%-44s%s%12s\n", Bold, "MONAD VALIDATOR FAILOVER", Reset, "v"+version)
-	fmt.Fprintf(c.Out, "│  %s · %s\n", host, time.Now().Format("2006-01-02 15:04:05 MST"))
+	fmt.Fprintf(c.Out, "│  %s · %s\n", Printable(host), time.Now().Format("2006-01-02 15:04:05 MST"))
 	fmt.Fprintln(c.Out, "└───────────────────────────────────────────────────────────")
 }
 
@@ -322,16 +322,24 @@ func Zero(b []byte) {
 // file) safe to print: control characters and anything unprintable are
 // dropped and the result is capped at 64 runes, so no terminal escape
 // sequence reaches the operator's screen through a value the tool shows.
-func Printable(s string) string {
+func Printable(s string) string { return PrintableN(s, 64) }
+
+// PrintableN is Printable with the cap chosen by the caller, for a value
+// that is longer than a name (an error text, a path) or should be shorter.
+// What is kept is letters, marks, digits, punctuation, symbols and the
+// plain space: ESC, the C0 and C1 controls, DEL, the bidirectional and
+// other format characters and the line separators are all dropped, and a
+// byte that is not UTF-8 becomes U+FFFD.
+func PrintableN(s string, limit int) string {
 	var out []rune
 	for _, r := range s {
+		if len(out) >= limit {
+			break
+		}
 		if !unicode.IsPrint(r) {
 			continue
 		}
 		out = append(out, r)
-		if len(out) == 64 {
-			break
-		}
 	}
 	return strings.TrimSpace(string(out))
 }

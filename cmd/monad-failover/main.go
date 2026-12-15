@@ -122,11 +122,17 @@ func run(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
+	// A live run clears the screen before it opens its log, which would take
+	// these warnings with it: they are kept and said again by the run. The
+	// value of an override is the operator's environment, shown printable.
 	for _, problem := range hardening.Problems() {
-		c.Warn("Hardening: " + problem + "; continuing.")
+		opt.Notices = append(opt.Notices, "Hardening: "+problem+"; continuing.")
 	}
 	for _, o := range p.Overrides {
-		c.Warn("Environment override in effect: " + o)
+		opt.Notices = append(opt.Notices, "Environment override in effect: "+ui.PrintableN(o, 200))
+	}
+	for _, n := range opt.Notices {
+		c.Warn(n)
 	}
 
 	// An interrupt restores the terminal (hidden input turns echo off) and

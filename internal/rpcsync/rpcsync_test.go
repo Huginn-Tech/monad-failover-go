@@ -1,6 +1,8 @@
 package rpcsync
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -176,6 +178,25 @@ func TestNoAdvancingReference(t *testing.T) {
 		e.Close()
 		if res.Verdict != Unverified {
 			t.Fatalf("drop=%v: %+v", drop, res)
+		}
+	}
+}
+
+// The message of a JSON-RPC error is written by whoever answers, and Detail
+// is printed: it arrives without escape sequences and cut to a fixed length.
+func TestRPCErrorMessageIsSafeToPrint(t *testing.T) {
+	const head, tail = "local RPC did not answer eth_chainId (RPC error: ", "); the RPC answers only once state sync is done"
+	for _, tc := range []struct{ name, message, want string }{
+		{"escape sequences", `\u001b[2J\u001b]0;owned\u0007not ready\r\n\u202e`, head + "[2J]0;ownednot ready" + tail},
+		{"endless", strings.Repeat("A", 5000), head + strings.Repeat("A", 120) + tail},
+	} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"` + tc.message + `"}}`))
+		}))
+		res := Verify(Config{Local: s.URL, ChainID: 10143, Timeout: 2 * time.Second, Sleep: func(time.Duration) {}})
+		s.Close()
+		if res.Verdict != Unverified || res.LocalRefused || res.Detail != tc.want {
+			t.Errorf("%s: %+v", tc.name, res)
 		}
 	}
 }

@@ -1,9 +1,14 @@
 package rpcports
 
 import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 const header4 = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
@@ -46,14 +51,33 @@ func TestExposedFrom(t *testing.T) {
 			r6 = strings.NewReader(tc.tcp6)
 		}
 		var got []int
+		var err error
 		if r6 == nil {
-			got = exposedFrom(strings.NewReader(tc.tcp4), nil)
+			got, err = exposedFrom(strings.NewReader(tc.tcp4), nil)
 		} else {
-			got = exposedFrom(strings.NewReader(tc.tcp4), r6)
+			got, err = exposedFrom(strings.NewReader(tc.tcp4), r6)
 		}
-		if !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("%s: got %v want %v", tc.name, got, tc.want)
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %v (%v) want %v", tc.name, got, err, tc.want)
 		}
+	}
+}
+
+// A table that stops being readable part-way is not an answer: the listener
+// that matters may be in the part that was not read.
+func TestExposedFromPartialReadIsAnError(t *testing.T) {
+	broken := func(readable string) io.Reader {
+		return io.MultiReader(strings.NewReader(readable), iotest.ErrReader(errors.New("read failed")))
+	}
+	whole := header4 + line4("00000000", "1F90", "0A")
+	if got, err := exposedFrom(broken(header4+line4("0100007F", "1F90", "0A")), nil); err == nil || got != nil {
+		t.Errorf("tcp4 cut short: got %v, %v", got, err)
+	}
+	if got, err := exposedFrom(strings.NewReader(whole), broken(header6)); err == nil || got != nil {
+		t.Errorf("tcp6 cut short: got %v, %v", got, err)
+	}
+	if got, err := exposedFrom(strings.NewReader(whole), strings.NewReader(header6)); err != nil || !reflect.DeepEqual(got, []int{8080}) {
+		t.Errorf("both whole: got %v, %v", got, err)
 	}
 }
 
@@ -63,5 +87,45 @@ func TestExposedMissingTables(t *testing.T) {
 	defer func() { procNetTCP = old }()
 	if _, err := Exposed(); err == nil {
 		t.Error("expected an error when the socket table is unreadable")
+	}
+}
+
+// No tcp6 table is a host without IPv6 and the IPv4 answer stands. A tcp6
+// table that is there and cannot be read leaves the question open.
+func TestExposedIPv6Table(t *testing.T) {
+	old4, old6 := procNetTCP, procNetTCP6
+	defer func() { procNetTCP, procNetTCP6 = old4, old6 }()
+	dir := t.TempDir()
+	procNetTCP = filepath.Join(dir, "tcp")
+	if err := os.WriteFile(procNetTCP, []byte(header4+line4("00000000", "1F90", "0A")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	procNetTCP6 = filepath.Join(dir, "tcp6")
+	if got, err := Exposed(); err != nil || !reflect.DeepEqual(got, []int{8080}) {
+		t.Errorf("no tcp6 table: got %v, %v", got, err)
+	}
+
+	if err := os.WriteFile(procNetTCP6, []byte(header6+line6("00000000000000000000000000000000", "1F91", "0A")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Exposed(); err != nil || !reflect.DeepEqual(got, []int{8080, 8081}) {
+		t.Errorf("both tables: got %v, %v", got, err)
+	}
+
+	// a directory opens and then fails on read, as a table cut short would
+	procNetTCP6 = dir
+	if got, err := Exposed(); err == nil {
+		t.Errorf("unreadable tcp6 table: got %v without an error", got)
+	}
+
+	if os.Geteuid() != 0 { // root opens a file whatever its mode
+		procNetTCP6 = filepath.Join(dir, "tcp6")
+		if err := os.Chmod(procNetTCP6, 0); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Exposed(); err == nil {
+			t.Errorf("tcp6 table that cannot be opened: got %v without an error", got)
+		}
 	}
 }

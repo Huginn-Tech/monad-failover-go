@@ -89,7 +89,7 @@ func (r *Run) showPlan() {
 	row := func(k, v string) { r.c.Printf("│  %-12s %s\n", k, v) }
 	r.c.Blank()
 	r.c.Println("┌─ PLAN ─────────────────────────────────────────────────────")
-	row("hostname", host)
+	row("hostname", ui.Printable(host))
 	row("network", r.network)
 	if r.syncSkipped {
 		row("sync", "not verified, confirmed by operator")

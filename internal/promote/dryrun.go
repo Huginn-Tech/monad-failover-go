@@ -92,10 +92,13 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	}
 
 	c.Step("PUBLIC IP")
-	if ip := netinfo.DetectPublicIPv4(p.IPURLs...); ip != "" {
+	if ip, note := netinfo.DetectPublicIPv4Note(p.IPURLs...); ip != "" {
 		c.OK(ip + " (detected; --public-ip overrides it)")
 	} else {
 		c.Warn("could not detect the public IPv4 address; the run will ask for it, or pass --public-ip")
+		if note != "" {
+			c.Println("  " + note)
+		}
 		warns++
 	}
 

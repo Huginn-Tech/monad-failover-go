@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/s0urledd/monad-failover-go/internal/netinfo"
+	"github.com/s0urledd/monad-failover-go/internal/ui"
 )
 
 // Verdict is the outcome of one check.
@@ -92,7 +93,7 @@ func Verify(c Config) Result {
 	if err != nil {
 		var request *url.Error
 		refused := errors.As(err, &request) && request.URL == c.Local && errors.Is(err, syscall.ECONNREFUSED)
-		return Result{Verdict: Unverified, LocalRefused: refused, Detail: "local RPC did not answer eth_chainId (" + err.Error() + "); the RPC answers only once state sync is done"}
+		return Result{Verdict: Unverified, LocalRefused: refused, Detail: "local RPC did not answer eth_chainId (" + errText(err) + "); the RPC answers only once state sync is done"}
 	}
 	if chain != c.ChainID {
 		return Result{Verdict: NotInSync, Detail: fmt.Sprintf("local RPC is on chain %d, expected %d", chain, c.ChainID)}
@@ -103,7 +104,7 @@ func Verify(c Config) Result {
 
 	first, err := cl.head(c.Local)
 	if err != nil {
-		return Result{Verdict: Unverified, Detail: "local RPC did not answer eth_blockNumber (" + err.Error() + ")"}
+		return Result{Verdict: Unverified, Detail: "local RPC did not answer eth_blockNumber (" + errText(err) + ")"}
 	}
 	// A reference is validated once: reachable and on the expected chain.
 	// The second round only reads heads, and the local head last: see the
@@ -128,7 +129,7 @@ func Verify(c Config) Result {
 	}
 	second, err := cl.head(c.Local)
 	if err != nil {
-		return Result{Verdict: Unverified, Detail: "local RPC stopped answering eth_blockNumber (" + err.Error() + ")"}
+		return Result{Verdict: Unverified, Detail: "local RPC stopped answering eth_blockNumber (" + errText(err) + ")"}
 	}
 	if len(before) == 0 {
 		return Result{Verdict: Unverified, LocalHead: second,
@@ -157,6 +158,12 @@ func Verify(c Config) Result {
 	}
 	return res
 }
+
+// errText is a request error as Detail carries it. The message of a
+// JSON-RPC error, and the target of a redirect inside a transport error, are
+// chosen by the other end and Detail is printed: no escape sequence and no
+// endless text may pass.
+func errText(err error) string { return ui.PrintableN(err.Error(), 200) }
 
 type client struct{ http *http.Client }
 
@@ -187,7 +194,7 @@ func (c *client) call(url, method string) (json.RawMessage, error) {
 		return nil, fmt.Errorf("not a JSON-RPC response")
 	}
 	if r.Error != nil {
-		return nil, fmt.Errorf("RPC error: %s", r.Error.Message)
+		return nil, fmt.Errorf("RPC error: %s", ui.PrintableN(r.Error.Message, 120))
 	}
 	if len(r.Result) == 0 {
 		return nil, fmt.Errorf("empty result")
