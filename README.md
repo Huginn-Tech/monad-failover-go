@@ -18,8 +18,6 @@ host name and IP address are replaced; the waits are shortened.
 | Release | For | Download |
 |---|---|---|
 | `0.4.6` | Monad 0.16.7 and 0.17.0 | [v0.4.6](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.6) |
-| `0.4.5` | Monad 0.16.7 and 0.17.0 | [v0.4.5](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.5) |
-| `0.4.4` | Monad 0.16.7 and 0.17.0 | [v0.4.4](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.4) |
 | `0.4.2` | Monad 0.16.x | [v0.4.2](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.2) |
 
 All versions are on the [releases page](https://github.com/Huginn-Tech/monad-failover-go/releases).
