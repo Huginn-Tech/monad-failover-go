@@ -10,9 +10,14 @@ procedure. Use it for a planned move or when the old server is gone. It runs
 on the target node and needs only your validator key backups, not the old
 server.
 
+![monad-failover moving a testnet validator onto a synced full node](docs/testnet-run.svg)
+
+A testnet run of `0.4.4-rc.2` on Monad 0.17.0, replayed from its output. The
+host name and IP address are replaced; the waits are shortened.
+
 | Release | For | Download |
 |---|---|---|
-| `0.4.4-rc.2` | Monad 0.16.7 and 0.17.0. Testnet candidate: not yet proven on a live network | [v0.4.4-rc.2](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.4-rc.2) |
+| `0.4.4-rc.2` | Monad 0.16.7 and 0.17.0. Testnet candidate: moved a testnet validator to a second server and back on 0.17.0; the interruption test is still open | [v0.4.4-rc.2](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.4-rc.2) |
 | `0.4.2` | Monad 0.16.x | [v0.4.2](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.2) |
 
 All versions are on the [releases page](https://github.com/Huginn-Tech/monad-failover-go/releases).
@@ -190,8 +195,8 @@ The binary is static. It calls `systemctl`, `monad-keystore`,
 - [SECURITY.md](SECURITY.md): how keys are handled, what is written where,
   and every outside request the tool makes.
 - [CHANGELOG.md](CHANGELOG.md): what changed in each version.
-- [docs/testnet-017.md](docs/testnet-017.md): the test run this candidate
-  still has to pass on testnet.
+- [docs/testnet-017.md](docs/testnet-017.md): the testnet run for this
+  candidate, with what has passed and what is still open.
 
 To remove the tool: `rm -- /usr/local/bin/monad-failover`. Everything it wrote
 is under `/var/lib/monad-failover/`; copy the key backups off the server
