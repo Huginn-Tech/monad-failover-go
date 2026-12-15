@@ -132,7 +132,7 @@ func TestResumeIntoBegunCutoverNamesAnUnopenableConfigPath(t *testing.T) {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	expect(t, out, "Cannot open the config directory "+h.p.ConfigDir+" safely: "+h.p.ConfigDir+" is a symbolic link.",
-		"the services are stopped and masked and must stay so", "then continue with: monad-failover --resume")
+		"Check that the services are stopped and masked, and keep them so", "then continue with: monad-failover --resume")
 	reject(t, out, "is neither intact in staging nor in place", "Restore this node's previous identity from", "VALIDATOR PROMOTION COMPLETE")
 	h.servicesLeftDown()
 

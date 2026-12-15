@@ -389,7 +389,7 @@ func (r *Run) stagedCheck(staged, live, key, label string) error {
 		d, openErr := place.OpenDir(dir)
 		if openErr != nil {
 			return ui.Die("Cannot open the config directory "+dir+" safely: "+openErr.Error()+".",
-				"This cutover had already begun: the services are stopped and masked and must stay so.",
+				"This cutover had already begun. Check that the services are stopped and masked, and keep them so.",
 				"The run follows no symbolic link on the way there. Make every part of that path a",
 				"real directory again (docs/recovery.md), then continue with: "+r.opt.Argv0+" --resume")
 		}
@@ -397,7 +397,7 @@ func (r *Run) stagedCheck(staged, live, key, label string) error {
 	}
 	return ui.Die(label+" is neither intact in staging nor in place with the confirmed content.",
 		"This cutover had already begun: files on the live node may have been replaced.",
-		"The services are stopped and masked. Do NOT start them.",
+		"Check that the services are stopped and masked. Do NOT start them.",
 		"Restore this node's previous identity from: "+r.restoreFrom(),
 		"(docs/recovery.md), then start a fresh run.")
 }

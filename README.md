@@ -17,13 +17,14 @@ host name and IP address are replaced; the waits are shortened.
 
 | Release | For | Download |
 |---|---|---|
+| `0.4.6` | Monad 0.16.7 and 0.17.0 | [v0.4.6](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.6) |
 | `0.4.5` | Monad 0.16.7 and 0.17.0 | [v0.4.5](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.5) |
 | `0.4.4` | Monad 0.16.7 and 0.17.0 | [v0.4.4](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.4) |
 | `0.4.2` | Monad 0.16.x | [v0.4.2](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.2) |
 
 All versions are on the [releases page](https://github.com/Huginn-Tech/monad-failover-go/releases).
 `0.4.4` moved a testnet validator to a second server and back on Monad
-0.17.0; `0.4.5` is that version with security hardening and has not itself
+0.17.0; `0.4.6` is that version with security hardening and has not itself
 moved a validator. Mainnet uses the same procedure and the same tool; no
 version has yet moved a mainnet validator.
 
@@ -63,7 +64,7 @@ installed. The download goes to a new directory only root can write to:
 
 ```bash
 cd "$(mktemp -d)" &&
-curl --proto '=https' -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.5/monad-failover &&
+curl --proto '=https' -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.6/monad-failover &&
 echo "38a66219ad660cc28907016a229e717ac22eb7f55c3cfc2874c1ffaf478046f8  monad-failover" | sha256sum -c - &&
 install -m 755 monad-failover /usr/local/bin/monad-failover
 ```
@@ -76,7 +77,7 @@ checksum as the release binary.
 
 ```bash
 git clone https://github.com/Huginn-Tech/monad-failover-go &&
-cd monad-failover-go && git checkout v0.4.5 &&
+cd monad-failover-go && git checkout v0.4.6 &&
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o monad-failover ./cmd/monad-failover &&
 sha256sum monad-failover &&
 install -m 755 monad-failover /usr/local/bin/monad-failover
