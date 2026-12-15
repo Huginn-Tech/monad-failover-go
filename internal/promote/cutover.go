@@ -218,13 +218,13 @@ func (r *Run) cutover() error {
 		// Every file must still match the checksum recorded when it was
 		// prepared and confirmed, or already be in place from an earlier
 		// attempt, before any service is touched.
-		if err := place.VerifyStagedOrPlaced(r.d.SecpNew, r.p.SecpKey, r.st.Get("staged_secp_sha"), "the SECP key"); err != nil {
+		if err := r.stagedCheck(r.d.SecpNew, r.p.SecpKey, "staged_secp_sha", "the SECP key"); err != nil {
 			return err
 		}
-		if err := place.VerifyStagedOrPlaced(r.d.BlsNew, r.p.BlsKey, r.st.Get("staged_bls_sha"), "the BLS key"); err != nil {
+		if err := r.stagedCheck(r.d.BlsNew, r.p.BlsKey, "staged_bls_sha", "the BLS key"); err != nil {
 			return err
 		}
-		if err := place.VerifyStagedOrPlaced(r.d.TomlNew, r.p.NodeToml, r.st.Get("staged_toml_sha"), "node.toml"); err != nil {
+		if err := r.stagedCheck(r.d.TomlNew, r.p.NodeToml, "staged_toml_sha", "node.toml"); err != nil {
 			return err
 		}
 
@@ -243,6 +243,12 @@ func (r *Run) cutover() error {
 				return err
 			}
 			if err := r.observeRPC(); err != nil {
+				return err
+			}
+			// The marker below is written through to disk. The staged files
+			// must be too, or a power loss after it leaves a begun cutover
+			// pointing at files that come back empty.
+			if err := r.persistStaged(); err != nil {
 				return err
 			}
 		}
@@ -335,6 +341,47 @@ func (r *Run) cutover() error {
 
 	// Only now is step 7 complete: files placed AND services up.
 	return r.st.Set("last_step", "7")
+}
+
+// stagedCheck verifies one staged file against its recorded checksum. Before
+// the cutover a refusal leaves the node as it was. Once it has begun, other
+// files may already be replaced, and the refusal has to say so.
+func (r *Run) stagedCheck(staged, live, key, label string) error {
+	err := place.VerifyStagedOrPlaced(staged, live, r.st.Get(key), label)
+	if err == nil || r.st.Get("cutover_started") != "1" {
+		return err
+	}
+	return ui.Die(label+" is neither intact in staging nor in place with the confirmed content.",
+		"This cutover had already begun: files on the live node may have been replaced.",
+		"The services are stopped and masked. Do NOT start them.",
+		"Restore this node's previous identity from: "+r.restoreFrom(),
+		"(docs/recovery.md), then start a fresh run.")
+}
+
+// persistStaged writes the three staged files and their directory through to
+// disk. The keystores are written by monad-keystore, which does not do so.
+func (r *Run) persistStaged() error {
+	fail := func(what string, err error) error {
+		return ui.Die("Could not write "+what+" through to disk: "+err.Error(),
+			"Nothing has been changed. Check the disk, then run: "+r.opt.Argv0+" --resume")
+	}
+	for _, path := range []string{r.d.SecpNew, r.d.BlsNew, r.d.TomlNew} {
+		f, err := os.Open(path)
+		if err != nil {
+			return fail(path, err)
+		}
+		err = f.Sync()
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return fail(path, err)
+		}
+	}
+	if err := place.SyncDir(r.d.Staging); err != nil {
+		return fail(r.d.Staging, err)
+	}
+	return nil
 }
 
 func (r *Run) placeOne(staged, live, key, label string) error {

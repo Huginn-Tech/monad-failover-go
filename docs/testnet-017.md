@@ -1,9 +1,9 @@
 # Testnet run for Monad v0.17.0: A to B and back
 
-What `0.4.4` has to pass before it is released, and where the candidates
-stand. Steps 1 to 8 were run on testnet on 2026-12-15 with a test validator
-on Monad v0.17.0; step 9 has not been run. The [result](#result) table has
-the outcome of each.
+The test run behind `0.4.4`. Steps 1 to 8 were run on testnet on 2026-12-15
+with a test validator on Monad v0.17.0, using the release candidates. Step 9
+was run in test VMs with stand-ins for the Monad tools. The
+[result](#result) table has the outcome of each.
 
 Two testnet servers and one **test** validator identity. Keep mainnet keys
 off both servers.
@@ -165,7 +165,8 @@ Pass: the override is announced, the swap finishes, the services start.
 | New record visible in the validator data, participation resumed | time noted | passed, visible within a few minutes |
 | B to A with a higher sequence | exit 0 | passed with `rc.2`, voting within a minute |
 | B back to a full node with its own name | yes | passed |
-| Kill and reboot mid-switch, then `--resume` | finishes | not run |
+| Kill and reboot mid-switch, then `--resume` | finishes | passed with `rc.2` in a test VM |
+| Sudden power loss mid-switch, then `--resume` | finishes | failed with `rc.2`, passed with the `0.4.4` fix, both in a test VM |
 
 The first return to A, with `rc.1`, ended with exit code 2 and the node did
 not rejoin: A had been started as a full node four minutes earlier and its
@@ -173,4 +174,7 @@ peers did not answer the validator key. The validator went back to B by
 hand. `rc.2` warns about a recent start, and the return passed once A had
 run for over 15 minutes.
 
-Release `0.4.4` only when every row has passed.
+After a sudden power loss `rc.2` kept the services masked but could not
+finish: the staged keys came back empty. `0.4.4` writes them through to
+disk before the switch begins. The power loss was a virtual machine cut off
+mid-switch; real disks and controllers were not measured.

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.4 — 2026-12-15
+
+For Monad 0.16.7 and 0.17.0. Everything listed under 0.4.4-rc.1 and
+0.4.4-rc.2 below, and two fixes from the interruption tests.
+
+What was run where
+- Testnet, Monad 0.17.0, a test validator: dry run, plan rejection, the
+  move to a second server with no block missed (rc.1), and the move back
+  (rc.2), voting within a minute.
+- Test VMs with stand-ins for the Monad tools: reboot during the switch and
+  `--resume`; sudden power loss during the switch; the warning for a
+  recent start; the early stop when peers do not answer.
+- Not run: a mainnet validator. The procedure and the tool are the same
+  there.
+
+Since 0.4.4-rc.2
+- The staged keys and config are written through to disk before the switch
+  begins. After a sudden power loss they could come back empty: the
+  services stayed masked, but `--resume` could not finish.
+- A staged file that no longer matches once the switch has begun is no
+  longer reported with "Nothing has been changed on the live node". The
+  message says the cutover had begun, that the services must stay stopped,
+  and where the previous identity is.
+
 ## 0.4.4-rc.2 — testnet candidate
 
 From the first testnet run of 0.4.4-rc.1. A node moved to the validator key
