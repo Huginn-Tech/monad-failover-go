@@ -31,6 +31,12 @@ func TestLoadKeystorePassword(t *testing.T) {
 		{"", ""},
 		{"KEYSTORE_PASSWORD='it''s'\n", "it''s"},
 		{"KEYSTORE_PASSWORD=$(touch /tmp/pwned)\n", "$(touch /tmp/pwned)"},
+		// blanks inside the quotes belong to the value
+		{"KEYSTORE_PASSWORD='test pass '\n", "test pass "},
+		// a file the node's services could read differently yields nothing
+		{"KEYSTORE_PASSWORD='first'\nKEYSTORE_PASSWORD='second'\n", ""},
+		{"KEYSTORE_PASSWORD='testpass' \n", ""},
+		{"KEYSTORE_PASSWORD=testpass\t\r\n", ""},
 	} {
 		p := write(t, ".env", tc.env)
 		if got := string(LoadKeystorePassword(p)); got != tc.want {
@@ -38,6 +44,40 @@ func TestLoadKeystorePassword(t *testing.T) {
 		}
 	}
 	if got := string(LoadKeystorePassword("/nonexistent/.env")); got != "" {
+		t.Errorf("missing file: got %q", got)
+	}
+}
+
+// A shell and systemd take the last of several assignments and drop blanks
+// after the value. A file that reads two ways is refused, with the reason.
+func TestKeystorePasswordProblem(t *testing.T) {
+	const duplicate = "the file has more than one KEYSTORE_PASSWORD line"
+	const blank = "the value ends in a space or tab outside quotes"
+	for _, tc := range []struct{ env, want string }{
+		{"KEYSTORE_PASSWORD='testpass'\n", ""},
+		{"KEYSTORE_PASSWORD='test pass '\r\n", ""},
+		{"# KEYSTORE_PASSWORD='old'\nKEYSTORE_PASSWORD='testpass'\n", ""},
+		{"OTHER_KEYSTORE_PASSWORD=x\nKEYSTORE_PASSWORD='testpass'\n", ""},
+		{"KEYSTORE_PASSWORD=\n", ""},
+		{"", ""},
+		{"KEYSTORE_PASSWORD='first'\nKEYSTORE_PASSWORD='second'\n", duplicate},
+		{"KEYSTORE_PASSWORD='same'\nOTHER=1\nKEYSTORE_PASSWORD='same'\n", duplicate},
+		{"KEYSTORE_PASSWORD='first'\n  KEYSTORE_PASSWORD='second'\n", duplicate},
+		{"KEYSTORE_PASSWORD='first'\nexport KEYSTORE_PASSWORD='second'\n", duplicate},
+		{"KEYSTORE_PASSWORD='testpass' \n", blank},
+		{"KEYSTORE_PASSWORD=testpass\t\n", blank},
+		{"KEYSTORE_PASSWORD=testpass \r\n", blank},
+		{"export KEYSTORE_PASSWORD='testpass'\n", "the KEYSTORE_PASSWORD line is indented or starts with export"},
+	} {
+		p := write(t, ".env", tc.env)
+		if got := KeystorePasswordProblem(p); got != tc.want {
+			t.Errorf("%q: got %q want %q", tc.env, got, tc.want)
+		}
+		if tc.want != "" && LoadKeystorePassword(p) != nil {
+			t.Errorf("%q: a refused file still yielded a password", tc.env)
+		}
+	}
+	if got := KeystorePasswordProblem("/nonexistent/.env"); got != "" {
 		t.Errorf("missing file: got %q", got)
 	}
 }

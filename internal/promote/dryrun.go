@@ -65,6 +65,7 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	} else {
 		c.Println("  monad-status not installed; sync is checked over RPC instead")
 	}
+	fails += dryRunKeyTools(c, p)
 
 	c.Step("FILES & ENVIRONMENT")
 	if _, err := os.Stat(p.NodeToml); err == nil {
@@ -79,13 +80,7 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	}
 	if _, err := os.Stat(p.EnvFile); err == nil {
 		c.OK(".env")
-		if pw := nodeconf.LoadKeystorePassword(p.EnvFile); len(pw) > 0 {
-			ui.Zero(pw)
-			c.OK("KEYSTORE_PASSWORD set")
-		} else {
-			c.Cross("KEYSTORE_PASSWORD not set in " + p.EnvFile)
-			fails++
-		}
+		fails += dryRunPassword(c, p)
 	} else {
 		c.Cross("missing: " + p.EnvFile)
 		fails++
@@ -200,6 +195,7 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 				fails++
 			}
 		}
+		warns += warnBackupAccess(c, dir, p.EUID)
 		c.Println("  Compare the derived public keys in the migration plan.")
 	}
 

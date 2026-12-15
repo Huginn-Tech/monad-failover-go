@@ -249,8 +249,13 @@ func (c *Console) AskRaw(label string) (string, error) {
 	return ans, nil
 }
 
+// InputIsTerminal reports whether the prompts read from a terminal. Only
+// there can AskHidden turn the echo off.
+func (c *Console) InputIsTerminal() bool { return c.isTTY }
+
 // AskHidden reads a secret with terminal echo disabled. When stdin is not a
-// terminal (a pipe in the test suite) it reads a plain line. The value is
+// terminal (a pipe in the test suite) it reads a plain line and hides
+// nothing: a live run asks InputIsTerminal first and refuses. The value is
 // returned as bytes so the caller can zero it after use.
 func (c *Console) AskHidden(label string) ([]byte, error) {
 	fmt.Fprintf(c.Out, "  %s?%s %s › ", Cyan, Reset, label)
@@ -295,6 +300,14 @@ func isTerminal(fd int) bool {
 	return e == 0
 }
 
+// The ioctl that discards terminal input not yet read, and its argument for
+// the input queue: TCFLSH and TCIFLUSH, by their Linux values (the same on
+// amd64 and arm64).
+const (
+	ioctlFlush = 0x540b
+	flushInput = 0
+)
+
 func disableEcho(fd int) (func(), error) {
 	var old syscall.Termios
 	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), uintptr(syscall.TCGETS), uintptr(unsafe.Pointer(&old))); e != 0 {
@@ -307,6 +320,12 @@ func disableEcho(fd int) (func(), error) {
 	}
 	return func() {
 		syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), uintptr(syscall.TCSETS), uintptr(unsafe.Pointer(&old)))
+		// Whatever was pasted after the line just read is still queued in
+		// the terminal. If the run stops now, say on a rejected IKM, those
+		// lines would be typed into root's shell, echoed and kept in its
+		// history. A separate call, not TCSETSF: that one first waits for
+		// pending output, and a restore must not block.
+		syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), uintptr(ioctlFlush), uintptr(flushInput))
 	}, nil
 }
 

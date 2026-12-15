@@ -1,6 +1,7 @@
 package promote
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -584,6 +585,13 @@ func (r *Run) verify() error {
 	// A pending sync retries verification, not an already completed export.
 	if r.st.Get("backups_exported") != "1" {
 		if err := r.refreshKeyBackups(); err != nil {
+			if errors.Is(err, monad.ErrBackupNotVerified) {
+				return ui.Die("The export did not produce a backup of the migrated key.",
+					"The validator services are running on this host; nothing about them was changed.",
+					"What monad-keystore wrote was discarded. Until the export completes, do not rely on",
+					"secp-backup / bls-backup in "+r.p.BackupRoot+"; previous copies are preserved there as *.bak.",
+					"Check monad-keystore, then retry with: "+r.opt.Argv0+" --resume")
+			}
 			return ui.Die("Key backup export failed after cutover.",
 				"Check sync and participation independently. Previous backup",
 				"copies are preserved as *.bak in "+r.p.BackupRoot+".",
@@ -791,6 +799,15 @@ func (r *Run) refreshKeyBackups() error {
 		return err
 	}
 	_ = os.Chmod(r.p.BackupRoot, 0o700)
+	// A run killed during an export leaves its temporary file behind, and
+	// that file holds the IKM in plaintext under a name nobody looks for.
+	if entries, err := os.ReadDir(r.p.BackupRoot); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasPrefix(e.Name(), ".key-backup-") {
+				_ = os.Remove(filepath.Join(r.p.BackupRoot, e.Name()))
+			}
+		}
+	}
 	ts := r.now().Format("20060102150405")
 	se := filepath.Join(r.p.BackupRoot, "secp-backup")
 	bl := filepath.Join(r.p.BackupRoot, "bls-backup")
@@ -813,9 +830,11 @@ func (r *Run) refreshKeyBackups() error {
 			return err
 		}
 	}
-	err := r.tools.ExportBackup(r.p.SecpKey, "secp", se)
+	// Each export is read back against the key the plan confirmed before it
+	// takes its final name.
+	err := r.tools.ExportBackup(r.p.SecpKey, "secp", se, r.secpPub)
 	if err == nil {
-		err = r.tools.ExportBackup(r.p.BlsKey, "bls", bl)
+		err = r.tools.ExportBackup(r.p.BlsKey, "bls", bl, r.blsPub)
 	}
 	if err != nil {
 		r.c.Warn("Could not re-export key backups.")
@@ -841,9 +860,11 @@ func (r *Run) refreshPubkeyList() {
 			fail(err.Error())
 			return
 		}
-		for _, l := range strings.Split(string(data), "\n") {
-			if strings.Contains(strings.ToLower(l), "public key") {
-				lines = append(lines, f+":"+strings.TrimRight(l, "\r"))
+		// The file also holds the secret. It stays in this one buffer, which
+		// is zeroed below; only a public-key line is ever made a string.
+		for _, l := range bytes.Split(data, []byte("\n")) {
+			if monad.ContainsFold(l, []byte("public key")) {
+				lines = append(lines, f+":"+string(bytes.TrimRight(l, "\r")))
 			}
 		}
 		ui.Zero(data)
