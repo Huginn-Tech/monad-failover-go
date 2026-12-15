@@ -165,10 +165,10 @@ finish.
 
 - Copy `/var/lib/monad-failover/backup/secp-backup` and `bls-backup` off the
   server. They are unencrypted secrets.
-- The old server must never run with the validator keys again. When it comes
-  back as a full node, give it its own keys and `node_name`. The official
-  [restoration procedure](https://docs.monad.xyz/node-ops/node-recovery/node-migration#restoring-the-original-validator)
-  covers moving the validator back.
+- Never run two nodes with the same validator keys simultaneously. If you
+  bring the old server back as a full node, use its own keys and `node_name`.
+  To move the validator back, follow the official
+  [restoration procedure](https://docs.monad.xyz/node-ops/node-recovery/node-migration#restoring-the-original-validator).
 - Add any dedicated full node settings from the old validator's `node.toml`
   to this node, and give downstream peers the new name record.
 - Keep RPC and metrics ports (8080, 8081, 9143 and the like) closed to the
