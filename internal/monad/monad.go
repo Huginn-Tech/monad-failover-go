@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/s0urledd/monad-failover-go/internal/nodeconf"
 	"github.com/s0urledd/monad-failover-go/internal/place"
 	"github.com/s0urledd/monad-failover-go/internal/rpcsync"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
@@ -69,29 +70,65 @@ func (t Tools) ImportKey(ikm []byte, path string) error {
 	return os.Chmod(path, 0o600)
 }
 
+// recoverOutMax bounds what is read from `monad-keystore recover`, whose
+// real output is a few short lines.
+const recoverOutMax = 64 * 1024
+
 // RecoverPubkey returns the public key printed by `monad-keystore recover`
 // for the keystore at path; "" when the tool fails or the line is absent.
 func (t Tools) RecoverPubkey(path, keyType string) string {
-	label := "BLS public key"
-	if keyType == "secp" {
-		label = "Secp public key"
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		return ""
 	}
 	cmd := exec.Command("monad-keystore", "recover",
 		"--password", string(t.Password),
 		"--keystore-path", path,
 		"--key-type", keyType)
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, io.Discard
-	runErr := cmd.Run()
-	// The output also carries the secret ("Keystore secret: ..."). Only the
-	// public key line is copied out; the buffer is zeroed before returning.
+	cmd.Stdout, cmd.Stderr = pw, io.Discard
+	// The output also carries the secret ("Keystore secret: ..."). It is read
+	// into one fixed buffer: a buffer that grows leaves every outgrown copy
+	// to the collector, unzeroed. Only the public key is copied out, and the
+	// buffer is zeroed before returning.
+	buf := make([]byte, recoverOutMax)
 	defer scrub()
-	defer ui.Zero(out.Bytes())
-	if runErr != nil {
+	defer ui.Zero(buf)
+	startErr := cmd.Start()
+	// The child holds its own copy of the write end. Ours has to go, or the
+	// read below never sees the end of the output.
+	pw.Close()
+	if startErr != nil {
+		pr.Close()
 		return ""
 	}
-	for _, line := range bytes.Split(out.Bytes(), []byte("\n")) {
-		if !containsFold(line, []byte(label)) {
+	n, whole := 0, false
+	for n < len(buf) {
+		m, readErr := pr.Read(buf[n:])
+		n += m
+		if readErr != nil {
+			whole = readErr == io.EOF
+			break
+		}
+	}
+	// Output that fills the buffer is not a key listing: fail closed. With
+	// the read end closed a child that is still writing ends, not hangs.
+	pr.Close()
+	if waitErr := cmd.Wait(); waitErr != nil || !whole {
+		return ""
+	}
+	return pubkeyIn(buf[:n], keyType)
+}
+
+// pubkeyIn returns the key from the public-key line of `monad-keystore
+// recover` output for keyType, "" when the line is absent. Only that one
+// field becomes a string; the secret on the next line stays in out.
+func pubkeyIn(out []byte, keyType string) string {
+	label := []byte("BLS public key")
+	if keyType == "secp" {
+		label = []byte("Secp public key")
+	}
+	for _, line := range bytes.Split(out, []byte("\n")) {
+		if !ContainsFold(line, label) {
 			continue
 		}
 		f := bytes.Fields(line)
@@ -103,9 +140,9 @@ func (t Tools) RecoverPubkey(path, keyType string) string {
 	return ""
 }
 
-// containsFold is a case-insensitive substring test that allocates nothing,
+// ContainsFold is a case-insensitive substring test that allocates nothing,
 // so no lowercase copy of a line holding a secret is ever made.
-func containsFold(line, label []byte) bool {
+func ContainsFold(line, label []byte) bool {
 	for i := 0; i+len(label) <= len(line); i++ {
 		if bytes.EqualFold(line[i:i+len(label)], label) {
 			return true
@@ -114,10 +151,16 @@ func containsFold(line, label []byte) bool {
 	return false
 }
 
+// ErrBackupNotVerified is returned by ExportBackup when the tool ran but
+// what it wrote is not a backup of the expected key.
+var ErrBackupNotVerified = errors.New("the export is not a backup of the expected key")
+
 // ExportBackup writes the official-format backup of the keystore at path to
-// out, atomically: the tool's output goes to out+".partial" and is renamed
-// into place only on success, so a failure never leaves a truncated file.
-func (t Tools) ExportBackup(path, keyType, out string) error {
+// out, atomically: the tool's output goes to a uniquely named temporary file
+// and is renamed into place only once it has been read back and found to
+// hold a valid IKM and the public key wantPub. A failure never leaves a
+// truncated file or another key's backup under the final name.
+func (t Tools) ExportBackup(path, keyType, out, wantPub string) error {
 	if err := place.PrivateDir(filepath.Dir(out)); err != nil {
 		return err
 	}
@@ -146,11 +189,35 @@ func (t Tools) ExportBackup(path, keyType, out string) error {
 		}
 		return closeErr
 	}
+	if err := verifyBackup(partial, keyType, wantPub); err != nil {
+		os.Remove(partial)
+		return err
+	}
 	if err := os.Rename(partial, out); err != nil {
 		os.Remove(partial)
 		return err
 	}
 	return place.SyncDir(filepath.Dir(out))
+}
+
+// verifyBackup reads an export back before it takes the final name. The
+// operator is told to store that file off the server; a file without a
+// usable secret, or one that lists another key, must never be the one
+// stored. The file buffer is zeroed before returning.
+func verifyBackup(file, keyType, wantPub string) error {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	defer ui.Zero(data)
+	raw := nodeconf.IKMFromBackup(data)
+	ikm, ok := nodeconf.ValidateIKM(raw)
+	ui.Zero(raw)
+	ui.Zero(ikm)
+	if !ok || wantPub == "" || pubkeyIn(data, keyType) != wantPub {
+		return ErrBackupNotVerified
+	}
+	return nil
 }
 
 // SignNameRecord runs the signer with the standard P2P ports and returns its

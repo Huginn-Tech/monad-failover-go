@@ -177,6 +177,9 @@ func (r *Run) Promote() error {
 			return ui.Die("Missing command: " + cmd)
 		}
 	}
+	if err := r.checkKeyTools(); err != nil {
+		return err
+	}
 	if _, err := os.Stat(r.p.NodeToml); err != nil {
 		return ui.Die("node.toml not found: " + r.p.NodeToml)
 	}
@@ -188,10 +191,13 @@ func (r *Run) Promote() error {
 	}
 	pw := nodeconf.LoadKeystorePassword(r.p.EnvFile)
 	if len(pw) == 0 {
-		return ui.Die("KEYSTORE_PASSWORD not set in " + r.p.EnvFile)
+		return noPassword(r.p.EnvFile)
 	}
 	defer ui.Zero(pw)
 	r.tools = monad.Tools{Password: pw, EnvFile: r.p.EnvFile}
+	if err := r.checkOwnKeystores(); err != nil {
+		return err
+	}
 
 	if r.opt.Resume {
 		res, err := r.st.LoadResume(r.p.BackupRoot, netinfo.ValidIPv4)
@@ -591,6 +597,7 @@ func (r *Run) importKeys() error {
 				return ui.Die("Not found: " + f)
 			}
 		}
+		warnBackupAccess(r.c, src, r.p.EUID)
 		var ok bool
 		raw := nodeconf.ExtractIKMFromBackup(secpFile)
 		secpIKM, ok = nodeconf.ValidateIKM(raw)
@@ -606,6 +613,9 @@ func (r *Run) importKeys() error {
 		}
 		r.c.OK("IKM secrets extracted from backup files")
 	} else {
+		if err := r.manualEntryAllowed(); err != nil {
+			return err
+		}
 		r.c.Println("  Paste the validator IKM hex values. Input is hidden.")
 		r.c.Blank()
 		raw, err := r.c.AskHidden("SECP IKM_HEX")
