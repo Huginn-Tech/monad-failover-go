@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.6 — 2026-12-15
+
+One correction to 0.4.5.
+
+- A resume into a cutover that was interrupted before the services were
+  stopped no longer says they are stopped and masked. It asks you to check.
+
 ## 0.4.5 — 2026-12-15
 
 Security hardening of 0.4.4, for the same Monad versions: no new features,
