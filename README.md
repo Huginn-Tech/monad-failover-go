@@ -64,7 +64,7 @@ installed. The download goes to a new directory only root can write to:
 ```bash
 cd "$(mktemp -d)" &&
 curl --proto '=https' -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.5/monad-failover &&
-echo "7c4bfbd272e195763094117d92997f4ec9f77fdabe1c148b7a7a034c708ed2fa  monad-failover" | sha256sum -c - &&
+echo "38a66219ad660cc28907016a229e717ac22eb7f55c3cfc2874c1ffaf478046f8  monad-failover" | sha256sum -c - &&
 install -m 755 monad-failover /usr/local/bin/monad-failover
 ```
 
