@@ -10,13 +10,20 @@ procedure. Use it for a planned move or when the old server is gone. It runs
 on the target node and needs only your validator key backups, not the old
 server.
 
+![monad-failover moving a testnet validator onto a synced full node](docs/testnet-run.svg)
+
+A testnet run of `0.4.4-rc.2` on Monad 0.17.0, replayed from its output. The
+host name and IP address are replaced; the waits are shortened.
+
 | Release | For | Download |
 |---|---|---|
-| `0.4.4-rc.2` | Monad 0.16.7 and 0.17.0. Testnet candidate: not yet proven on a live network | [v0.4.4-rc.2](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.4-rc.2) |
+| `0.4.4` | Monad 0.16.7 and 0.17.0 | [v0.4.4](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.4) |
 | `0.4.2` | Monad 0.16.x | [v0.4.2](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.2) |
 
 All versions are on the [releases page](https://github.com/Huginn-Tech/monad-failover-go/releases).
-Do not use any version on a mainnet validator before 1.0.
+`0.4.4` moved a testnet validator to a second server and back on Monad
+0.17.0. Mainnet uses the same procedure and the same tool; this version has
+not yet moved a mainnet validator.
 
 ## Before you start
 
@@ -48,8 +55,8 @@ On the target node, as root. The checksum is verified before the binary is
 installed:
 
 ```bash
-curl -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.4-rc.2/monad-failover &&
-echo "a0ec74f5d8ffba9f3edebdc5d0917d3f5ca2858540e0a2cf29c2fd3c66b06fe1  monad-failover" | sha256sum -c - &&
+curl -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.4/monad-failover &&
+echo "7c4bfbd272e195763094117d92997f4ec9f77fdabe1c148b7a7a034c708ed2fa  monad-failover" | sha256sum -c - &&
 install -m 755 monad-failover /usr/local/bin/monad-failover
 ```
 
@@ -61,7 +68,7 @@ checksum as the release binary.
 
 ```bash
 git clone https://github.com/Huginn-Tech/monad-failover-go &&
-cd monad-failover-go && git checkout v0.4.4-rc.2 &&
+cd monad-failover-go && git checkout v0.4.4 &&
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o monad-failover ./cmd/monad-failover &&
 sha256sum monad-failover &&
 install -m 755 monad-failover /usr/local/bin/monad-failover
@@ -190,8 +197,8 @@ The binary is static. It calls `systemctl`, `monad-keystore`,
 - [SECURITY.md](SECURITY.md): how keys are handled, what is written where,
   and every outside request the tool makes.
 - [CHANGELOG.md](CHANGELOG.md): what changed in each version.
-- [docs/testnet-017.md](docs/testnet-017.md): the test run this candidate
-  still has to pass on testnet.
+- [docs/testnet-017.md](docs/testnet-017.md): the testnet run behind this
+  version, step by step, with the result of each.
 
 To remove the tool: `rm -- /usr/local/bin/monad-failover`. Everything it wrote
 is under `/var/lib/monad-failover/`; copy the key backups off the server

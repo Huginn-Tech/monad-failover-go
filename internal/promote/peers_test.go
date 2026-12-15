@@ -1,12 +1,15 @@
 package promote
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/s0urledd/monad-failover-go/internal/place"
 )
 
 // startedAgo is what the systemctl mock reports as the units' start time:
@@ -100,4 +103,38 @@ func TestMissingPeerListDoesNotStopTheCutover(t *testing.T) {
 	}
 	expect(t, out, "VALIDATOR PROMOTION COMPLETE")
 	reject(t, out, "Peer list saved", "Could not save the peer list")
+}
+
+// A power loss during the swap can bring a staged file back empty. The
+// refusal must not claim the live node is untouched: one key is already in.
+func TestEmptyStagedFileAfterTheCutoverBeganIsNotCalledUnchanged(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	fired := false
+	old := place.Rename
+	place.Rename = func(a, b string) error {
+		if b == h.p.BlsKey && !fired {
+			fired = true
+			return errors.New("simulated rename failure")
+		}
+		return os.Rename(a, b)
+	}
+	defer func() { place.Rename = old }()
+	if code, out := h.run(normalStdin(beneficiary, nodeName, "8"), h.normalOpts()); code != 1 || h.stateValue("cutover_started") != "1" {
+		t.Fatalf("setup:\n%s", out)
+	}
+	if err := os.Truncate(h.d.BlsNew, 0); err != nil {
+		t.Fatal(err)
+	}
+	starts := strings.Count(h.mockLog(), "systemctl start")
+	code, out := h.run(resumeStdin, Options{Resume: true, PublicIP: publicIP})
+	if code != 1 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	expect(t, out, "the BLS key is neither intact in staging nor in place with the confirmed content.",
+		"This cutover had already begun", "Do NOT start them.", "Restore this node's previous identity from: ")
+	reject(t, out, "Nothing has been changed on the live node", "VALIDATOR PROMOTION COMPLETE")
+	if strings.Count(h.mockLog(), "systemctl start") != starts {
+		t.Error("services were started")
+	}
 }
