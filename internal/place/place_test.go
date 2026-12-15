@@ -428,3 +428,109 @@ func TestCopyPrivate(t *testing.T) {
 		t.Error("a symlink source was copied")
 	}
 }
+
+// A hash of a file another account owns stops at the limit a copy has: a
+// file beyond it yields no checksum, by path and through the directory.
+func TestHashingStopsAtTheCopyLimit(t *testing.T) {
+	_, live, _ := setup(t, "x")
+	config := filepath.Dir(live)
+	d := openDir(t, live)
+	big := filepath.Join(config, "big")
+	if err := os.WriteFile(big, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(big, maxCopy+1); err != nil {
+		t.Fatal(err)
+	}
+	if got := FileSHA(big); got != "" {
+		t.Errorf("a file over the limit was hashed by path: %q", got)
+	}
+	if got := d.SHA("big"); got != "" {
+		t.Errorf("a file over the limit was hashed through the directory: %q", got)
+	}
+	// exactly at the limit is still hashed, and both ways agree
+	if err := os.Truncate(big, maxCopy); err != nil {
+		t.Fatal(err)
+	}
+	if got := FileSHA(big); got == "" || got != d.SHA("big") {
+		t.Errorf("a file at the limit: %q", got)
+	}
+}
+
+// A symlink left at the path does not count as the directory, even one that
+// leads back to it: the next walk would refuse the link.
+func TestStillAtRefusesALinkBackToTheDirectory(t *testing.T) {
+	_, live, _ := setup(t, "x")
+	config := filepath.Dir(live)
+	d := openDir(t, live)
+	moved := config + ".moved"
+	if err := os.Rename(config, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, config); err != nil {
+		t.Fatal(err)
+	}
+	if d.StillAt() {
+		t.Error("a symlink back to the opened directory was accepted")
+	}
+	if again, err := OpenDir(config); err == nil {
+		again.Close()
+		t.Error("the same path was opened through the symlink")
+	} else if !strings.Contains(err.Error(), config+" is a symbolic link") {
+		t.Errorf("the refusal does not name the link: %v", err)
+	}
+	os.Remove(config)
+	if err := os.Rename(moved, config); err != nil {
+		t.Fatal(err)
+	}
+	if !d.StillAt() {
+		t.Error("the restored directory is still reported as replaced")
+	}
+}
+
+// WriteFile replaces an entry through the directory descriptor: a symlink
+// under the name is replaced and not followed, the file gets the mode asked
+// for, and nothing temporary stays behind.
+func TestWriteFileReplacesWithoutFollowing(t *testing.T) {
+	_, live, _ := setup(t, "x")
+	config := filepath.Dir(live)
+	d := openDir(t, live)
+	uid, gid := os.Geteuid(), os.Getegid()
+	list := filepath.Join(config, "list")
+	if err := d.WriteFile("list", []byte("one\n"), 0o644, uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(list); string(got) != "one\n" || fi.Mode() != 0o644 {
+		t.Errorf("written: %q %v", got, fi.Mode())
+	}
+
+	victim := filepath.Join(filepath.Dir(config), "victim")
+	os.WriteFile(victim, []byte("do not change"), 0o600)
+	os.Remove(list)
+	if err := os.Symlink(victim, list); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WriteFile("list", []byte("two\n"), 0o644, uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(list); err != nil || !fi.Mode().IsRegular() {
+		t.Errorf("the symlink under the name was not replaced: %v", err)
+	}
+	if got, _ := os.ReadFile(list); string(got) != "two\n" {
+		t.Errorf("replaced: %q", got)
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "do not change" {
+		t.Errorf("the file behind the symlink was written: %q", got)
+	}
+	// id-secp and list, no temporary file
+	if entries, _ := os.ReadDir(config); len(entries) != 2 {
+		t.Errorf("temporary files left: %v", entries)
+	}
+	if d.WriteFile("../list", nil, 0o644, uid, gid) == nil {
+		t.Error("a path out of the directory was accepted")
+	}
+}

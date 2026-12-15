@@ -5,8 +5,10 @@ package nodeconf
 
 import (
 	"bytes"
-	"os"
+	"errors"
+	"io/fs"
 
+	"github.com/s0urledd/monad-failover-go/internal/safefile"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
 )
 
@@ -32,13 +34,27 @@ func KeystorePasswordProblem(envFile string) string {
 	return problem
 }
 
+// EnvFileProblem says why the .env file itself cannot be read: a symbolic
+// link, anything else that is not a regular file, a file over the size
+// limit. "" when it can be read, and when it is not there.
+func EnvFileProblem(envFile string) string {
+	data, err := safefile.Read(envFile)
+	ui.Zero(data)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	return ui.PrintableN(err.Error(), 200)
+}
+
 // readKeystorePassword takes the value of the one KEYSTORE_PASSWORD line. A
 // shell and a systemd EnvironmentFile take the last of several assignments
 // and drop blanks after the value; this code would take the first and keep
 // them. The validator keys are stored under what is read here, so a file
-// that can be read two ways is refused instead of guessed at.
+// that can be read two ways is refused instead of guessed at. The file is
+// the monad account's and is read here as root, so it has to be a small
+// regular file: EnvFileProblem says when it is not.
 func readKeystorePassword(envFile string) (pw []byte, problem string) {
-	data, err := os.ReadFile(envFile)
+	data, err := safefile.Read(envFile)
 	if err != nil {
 		return nil, ""
 	}

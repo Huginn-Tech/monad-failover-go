@@ -85,7 +85,7 @@ func TestLookupOutputIsSafeToPrint(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, body, want string }{
 		{"escape sequence in network", doc(`"\u001b[2Jx"`, `"10143"`), "snapshot is for '[2Jx', not testnet"},
-		{"nothing printable in network", doc(`"\u001b\u0007‮"`, `"10143"`), "snapshot is for 'unknown', not testnet"},
+		{"nothing printable in network", doc(`"\u001b\u0007\u202e"`, `"10143"`), "snapshot is for 'unknown', not testnet"},
 		{"endless network", doc(`"`+strings.Repeat("A", 5000)+`"`, `"10143"`), "snapshot is for '" + strings.Repeat("A", 64) + "', not testnet"},
 		{"escape sequence in chain id", doc(`"testnet"`, `"\u001b]0;x\u0007999"`), "snapshot chain_id is ']0;x999', expected 10143"},
 		{"endless chain id", doc(`"testnet"`, strings.Repeat("9", 5000)), "snapshot chain_id is '" + strings.Repeat("9", 64) + "', expected 10143"},
@@ -102,7 +102,7 @@ func TestLookupOutputIsSafeToPrint(t *testing.T) {
 	}
 
 	body := `{"network": "testnet", "chain_id": "10143", "published_at_ts": ` + itoa(now.Unix()) +
-		`, "validators": [{"name": "\u001b[31mEvil‮", "secp": "03aa", "bls": "96bb", "peer": {"record_seq_num": 4}}]}`
+		`, "validators": [{"name": "\u001b[31mEvil\u202e", "secp": "03aa", "bls": "96bb", "peer": {"record_seq_num": 4}}]}`
 	if res, note := Lookup([]byte(body), nil, "testnet", "03aa", "96bb", time.Hour, now); note != "" || res.Seq != 4 || res.Name != "[31mEvil" {
 		t.Errorf("name: %q seq=%d note=%q", res.Name, res.Seq, note)
 	}

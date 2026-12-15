@@ -308,3 +308,46 @@ func TestRootValueCommentsQuotesAndDuplicates(t *testing.T) {
 		t.Fatal("duplicate accepted")
 	}
 }
+
+// .env and node.toml belong to the monad account and are read as root: a
+// symlink under the name is not followed, and for .env the reason is given.
+func TestConfigFilesBehindASymlinkAreNotRead(t *testing.T) {
+	env := write(t, ".env", "KEYSTORE_PASSWORD='testpass'\n")
+	if got := EnvFileProblem(env); got != "" {
+		t.Errorf("a plain .env: %q", got)
+	}
+	link := env + ".link"
+	if err := os.Symlink(env, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadKeystorePassword(link); got != nil {
+		t.Errorf("a password was read through a symlink: %q", got)
+	}
+	if got := KeystorePasswordProblem(link); got != "" {
+		t.Errorf("a symlink is not a problem with the line: %q", got)
+	}
+	if got := EnvFileProblem(link); !strings.Contains(got, ".env.link is a symbolic link") {
+		t.Errorf("symlinked .env: %q", got)
+	}
+	if got := EnvFileProblem("/nonexistent/.env"); got != "" {
+		t.Errorf("missing .env: %q", got)
+	}
+
+	toml := write(t, "node.toml", "beneficiary = \"0xabc\"\nenable_publisher = true\nenable_client = true\nexpand_to_group = true\n")
+	tomlLink := toml + ".link"
+	if err := os.Symlink(toml, tomlLink); err != nil {
+		t.Fatal(err)
+	}
+	if got := TomlGet(toml, "beneficiary"); got != "0xabc" {
+		t.Errorf("plain node.toml: %q", got)
+	}
+	if got := TomlGet(tomlLink, "beneficiary"); got != "" {
+		t.Errorf("a value was read through a symlink: %q", got)
+	}
+	if _, err := ReadValue(tomlLink, "beneficiary", ""); err == nil || errors.Is(err, ErrMissing) {
+		t.Errorf("ReadValue through a symlink: %v", err)
+	}
+	if got := MissingConfigFlags(tomlLink); len(got) != 3 {
+		t.Errorf("flags were read through a symlink: %v", got)
+	}
+}

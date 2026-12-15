@@ -12,6 +12,7 @@ import (
 	"github.com/s0urledd/monad-failover-go/internal/monad"
 	"github.com/s0urledd/monad-failover-go/internal/netinfo"
 	"github.com/s0urledd/monad-failover-go/internal/nodeconf"
+	"github.com/s0urledd/monad-failover-go/internal/paths"
 	"github.com/s0urledd/monad-failover-go/internal/place"
 	"github.com/s0urledd/monad-failover-go/internal/record"
 	"github.com/s0urledd/monad-failover-go/internal/rpcports"
@@ -379,6 +380,21 @@ func (r *Run) stagedCheck(staged, live, key, label string) error {
 	if err == nil || r.st.Get("cutover_started") != "1" {
 		return err
 	}
+	// Gone from staging, so the file in place decides, and that one is read
+	// through the config directory. If the directory cannot be opened, the
+	// path is what has to be repaired: the placed files may be intact behind
+	// it, and a rollback is not the way forward.
+	if _, statErr := os.Lstat(staged); statErr != nil {
+		dir := filepath.Dir(live)
+		d, openErr := place.OpenDir(dir)
+		if openErr != nil {
+			return ui.Die("Cannot open the config directory "+dir+" safely: "+openErr.Error()+".",
+				"This cutover had already begun: the services are stopped and masked and must stay so.",
+				"The run follows no symbolic link on the way there. Make every part of that path a",
+				"real directory again (docs/recovery.md), then continue with: "+r.opt.Argv0+" --resume")
+		}
+		_ = d.Close()
+	}
 	return ui.Die(label+" is neither intact in staging nor in place with the confirmed content.",
 		"This cutover had already begun: files on the live node may have been replaced.",
 		"The services are stopped and masked. Do NOT start them.",
@@ -412,19 +428,37 @@ func (r *Run) persistStaged() error {
 	return nil
 }
 
-// checkConfigDir refuses, while nothing has changed, a config path the
-// cutover could not open: it follows no symlink on the way there.
-func (r *Run) checkConfigDir() error {
-	d, err := place.OpenDir(r.p.ConfigDir)
-	if err != nil {
-		return ui.Die("Cannot use the config directory "+r.p.ConfigDir+": "+err.Error()+".",
-			"The cutover writes there as root and follows no symbolic link on the way,",
-			"so every part of that path has to be a real directory. Nothing has been changed.",
-			"If a link leads there, set MONAD_HOME to the real path of "+r.p.MonadHome,
-			"(readlink -f shows it) and run again.")
+// configDirFinding is the refusal for a config path the cutover could not
+// open: it follows no symlink on the way there. nil when it can. The live
+// run and the dry run share it. MONAD_HOME can only name another path to
+// the home directory; what lies below it has no setting of its own.
+func configDirFinding(p paths.Paths) []string {
+	d, err := place.OpenDir(p.ConfigDir)
+	if err == nil {
+		_ = d.Close()
+		return nil
 	}
-	_ = d.Close()
-	return nil
+	headline := "Cannot use the config directory " + p.ConfigDir + ": " + err.Error() + "."
+	if errors.Is(err, os.ErrNotExist) {
+		// Not there at all: nothing about links to explain.
+		return []string{headline}
+	}
+	return []string{
+		headline,
+		"The cutover writes there as root and follows no symbolic link on the way, so the",
+		"path must contain none. If the link is " + p.MonadHome + " or above it, set MONAD_HOME",
+		"to the real path (readlink -f shows it). If it is below, replace the link with the",
+		"real directory.",
+	}
+}
+
+// checkConfigDir refuses such a path while nothing has changed.
+func (r *Run) checkConfigDir() error {
+	f := configDirFinding(r.p)
+	if f == nil {
+		return nil
+	}
+	return ui.Die(f[0], append(f[1:], "Nothing has been changed. Fix the path, then run "+r.opt.Argv0+" again.")...)
 }
 
 // openConfigDir opens the config directory for the swap and the checks
@@ -964,39 +998,17 @@ func (r *Run) refreshPubkeyList() {
 		fail(err.Error())
 		return
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(r.p.PubkeyList), ".pubkey-secp-bls.*")
+	// The home directory belongs to the monad account. The listing is written
+	// through a descriptor of it, as the config files are, and never by path.
+	// The rename replaces whatever has the name, a symlink included, without
+	// following it.
+	home, err := place.OpenDir(filepath.Dir(r.p.PubkeyList))
 	if err != nil {
 		fail(err.Error())
 		return
 	}
-	name := tmp.Name()
-	if _, err := tmp.WriteString(strings.Join(lines, "\n") + "\n"); err != nil {
-		tmp.Close()
-		os.Remove(name)
-		fail(err.Error())
-		return
-	}
-	if err := tmp.Chmod(0o644); err == nil {
-		err = tmp.Chown(uid, gid)
-	}
-	if err != nil {
-		tmp.Close()
-		os.Remove(name)
-		fail(err.Error())
-		return
-	}
-	if err := tmp.Sync(); err == nil {
-		err = tmp.Close()
-	}
-	if err != nil {
-		os.Remove(name)
-		fail(err.Error())
-		return
-	}
-	// rename replaces whatever is at the path, symlink included, without
-	// following it
-	if err := os.Rename(name, r.p.PubkeyList); err != nil {
-		os.Remove(name)
+	defer home.Close()
+	if err := home.WriteFile(filepath.Base(r.p.PubkeyList), []byte(strings.Join(lines, "\n")+"\n"), 0o644, uid, gid); err != nil {
 		fail(err.Error())
 		return
 	}

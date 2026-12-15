@@ -19,22 +19,46 @@ import (
 )
 
 // FileSHA returns the lowercase hex SHA-256 of the regular file at path, ""
-// when it is unreadable, a symlink or not a regular file. The check is made
-// on the open descriptor: a name can change between a look and the open.
+// when it is unreadable, a symlink, not a regular file or larger than a copy
+// may be. The check is made on the open descriptor: a name can change
+// between a look and the open.
 func FileSHA(path string) string {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || fi.Size() > maxCopy {
 		return ""
 	}
+	sum, err := sumCapped(f, path)
+	if err != nil {
+		return ""
+	}
+	return sum
+}
+
+// sumCapped hashes what r holds and fails beyond maxCopy bytes. The files
+// hashed here can belong to another account, which could leave an endless
+// one under the name: the limit that bounds a copy bounds the hash as well.
+func sumCapped(r io.Reader, name string) (string, error) {
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return ""
+	n, err := io.Copy(h, io.LimitReader(r, maxCopy+1))
+	if err != nil {
+		return "", err
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	if n > maxCopy {
+		return "", fmt.Errorf("%s is larger than %d bytes", name, maxCopy)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// tempName is the name a file is written under before it is renamed to
+// name in the same directory.
+func tempName(name string) string {
+	var rnd [8]byte
+	_, _ = rand.Read(rnd[:])
+	return fmt.Sprintf("%s.mf-%d-%s", name, os.Getpid(), hex.EncodeToString(rnd[:]))
 }
 
 func isSymlink(path string) bool {
@@ -137,9 +161,7 @@ func VerifiedOwned(staged string, d *Dir, name, want, label, restoreFrom string,
 		return true, nil
 	}
 
-	var rnd [8]byte
-	_, _ = rand.Read(rnd[:])
-	tmp := fmt.Sprintf("%s.mf-%d-%s", name, os.Getpid(), hex.EncodeToString(rnd[:]))
+	tmp := tempName(name)
 
 	src, err := os.Open(staged)
 	if err != nil {

@@ -48,7 +48,7 @@ func checkRPC(c *ui.Console) int {
 // process exit code: 1 when a blocking issue was found.
 func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	c.Header(version)
-	c.Println(ui.Bold + "DRY RUN" + ui.Reset + " — read-only preflight. No files, keys or services are touched.")
+	c.Println(ui.Bold + "DRY RUN" + ui.Reset + " — changes nothing; it opens this node's own keystores once, to prove the password.")
 	fails, warns := 0, 0
 
 	c.Step("REQUIRED COMMANDS")
@@ -98,6 +98,14 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	}
 
 	c.Step("DIRECTORIES")
+	// The live run refuses a config path it cannot open without following a
+	// symlink, as its first step: the same look, with the same explanation.
+	if f := configDirFinding(p); f != nil {
+		crossLines(c, f)
+		fails++
+	} else {
+		c.OK("config: " + p.ConfigDir)
+	}
 	for _, d := range []struct{ label, path, env string }{
 		{"backups", p.BackupRoot, "BACKUP_ROOT"}, {"logs", p.LogDir, "LOG_DIR"},
 	} {

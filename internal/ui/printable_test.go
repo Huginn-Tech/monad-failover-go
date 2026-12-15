@@ -16,11 +16,11 @@ func TestPrintableDropsEverythingATerminalActsOn(t *testing.T) {
 		{"delete", "a\x7fb", "ab"},
 		{"c1 controls", "a\u009bb\u0085c\u0090d", "abcd"},
 		{"lone c1 byte", "a\x9bb", "a�b"},
-		{"bidi override", "abc‮def‬", "abcdef"},
-		{"bidi isolates and marks", "⁦a⁩‎b‏؜c", "abc"},
-		{"zero width and bom", "a​b‍c﻿d", "abcd"},
-		{"line separators", "a b c", "abc"},
-		{"non-ascii space", "a b", "ab"},
+		{"bidi override", "abc\u202edef\u202c", "abcdef"},
+		{"bidi isolates and marks", "\u2066a\u2069\u200eb\u200f\u061cc", "abc"},
+		{"zero width and bom", "a\u200bb\u200dc\ufeffd", "abcd"},
+		{"line separators", "a\u2028b\u2029c", "abc"},
+		{"non-ascii space", "a\u00a0b", "ab"},
 		{"letters outside ascii stay", "Zürich 東京", "Zürich 東京"},
 		{"outer spaces trimmed", "  name  ", "name"},
 		{"empty", "", ""},

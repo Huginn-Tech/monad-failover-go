@@ -19,6 +19,7 @@ import (
 	"github.com/s0urledd/monad-failover-go/internal/place"
 	"github.com/s0urledd/monad-failover-go/internal/record"
 	"github.com/s0urledd/monad-failover-go/internal/rpcsync"
+	"github.com/s0urledd/monad-failover-go/internal/safefile"
 	"github.com/s0urledd/monad-failover-go/internal/state"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
 )
@@ -208,7 +209,7 @@ func (r *Run) Promote() error {
 	}
 	pw := nodeconf.LoadKeystorePassword(r.p.EnvFile)
 	if len(pw) == 0 {
-		return noPassword(r.p.EnvFile)
+		return r.noPassword()
 	}
 	defer ui.Zero(pw)
 	r.tools = monad.Tools{Password: pw, EnvFile: r.p.EnvFile}
@@ -436,7 +437,7 @@ func rpcSyncConfig(p paths.Paths, network string) (rpcsync.Config, error) {
 
 func (r *Run) detectNetwork() error {
 	r.network = ""
-	if data, err := os.ReadFile(r.p.NodeToml); err == nil {
+	if data, err := safefile.Read(r.p.NodeToml); err == nil {
 		for _, line := range strings.Split(string(data), "\n") {
 			if strings.HasPrefix(line, "network_name") {
 				parts := strings.Split(line, `"`)

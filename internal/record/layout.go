@@ -4,10 +4,10 @@ package record
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 
+	"github.com/s0urledd/monad-failover-go/internal/safefile"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
 )
 
@@ -41,18 +41,21 @@ const supported = `Supported: self_address = "IP:8000", or self_address = "IP" w
 // made printable first, since the refusal is shown before anything else
 // has checked the config.
 func Inspect(path string) (Layout, error) {
-	l, err := inspect(path)
+	// The live node.toml belongs to the monad account: no symlink is
+	// followed to it and no more than a small regular file is read. A file
+	// that cannot be read is not a layout question, and is said as such.
+	b, err := safefile.Read(path)
+	if err != nil {
+		return Layout{}, fmt.Errorf("node.toml cannot be read: %w", err)
+	}
+	l, err := inspect(b)
 	if err != nil {
 		return Layout{}, fmt.Errorf("%s [peer_discovery]: %s. %s", path, err, supported)
 	}
 	return l, nil
 }
 
-func inspect(path string) (Layout, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return Layout{}, err
-	}
+func inspect(b []byte) (Layout, error) {
 	peer, seen := false, false
 	fields := map[string]string{}
 	for _, raw := range strings.Split(string(b), "\n") {

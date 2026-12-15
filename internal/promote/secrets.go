@@ -59,14 +59,22 @@ func accessFault(path string, uid int, mask os.FileMode) string {
 var keyTools = []string{"monad-keystore", "monad-sign-name-record"}
 
 // toolFault looks a key tool up the way exec will and says what would let
-// an account other than uid replace it: the directory it is found in, the
-// file behind any symlink, or that file's directory. "" when nothing does,
-// and when the tool is missing, which the command check reports.
-func toolFault(name string, uid int) string {
-	found, err := exec.LookPath(name)
+// an account other than uid replace it, or put another one in front of it:
+// the directory it is found in, the file behind any symlink, that file's
+// directory, any directory above those, and any PATH entry that comes
+// first. "" when nothing does, and when the tool is missing, which the
+// command check reports.
+func toolFault(name string, uid int) string { return toolFaultBelow(name, uid, "/") }
+
+// toolFaultBelow is toolFault with the directory at which the walks towards
+// the root end. It is "/" outside the test suite, whose own directories sit
+// under a temporary one it cannot answer for.
+func toolFaultBelow(name string, uid int, top string) string {
+	hit, err := exec.LookPath(name)
 	if err != nil {
 		return ""
 	}
+	found := hit
 	if abs, err := filepath.Abs(found); err == nil {
 		found = abs
 	}
@@ -77,6 +85,68 @@ func toolFault(name string, uid int) string {
 	for _, p := range []string{filepath.Dir(found), target, filepath.Dir(target)} {
 		if fault := accessFault(p, uid, 0o022); fault != "" {
 			return fault
+		}
+	}
+	// Whoever can write to a directory above the tool can move the tree it
+	// sits in aside and put another in its place. That includes a sticky
+	// directory such as /tmp: a key tool does not belong under one.
+	for _, dir := range []string{filepath.Dir(found), filepath.Dir(target)} {
+		if fault := chainFault(dir, uid, top); fault != "" {
+			return fault
+		}
+	}
+	return earlierPathFault(name, hit, uid, top)
+}
+
+// chainFault applies accessFault to dir and to every directory above it, up
+// to top.
+func chainFault(dir string, uid int, top string) string {
+	for {
+		if fault := accessFault(dir, uid, 0o022); fault != "" {
+			return fault
+		}
+		parent := filepath.Dir(dir)
+		if dir == top || parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+// earlierPathFault looks at the PATH entries in front of the one the tool
+// was found in, hit being what the lookup returned. exec resolves the name
+// again on every call, so a directory there that another account can write
+// to, or can create, lets that account put its own tool first between this
+// check and the exec. An empty or relative entry is the current directory,
+// wherever the run happens to be started.
+func earlierPathFault(name, hit string, uid int, top string) string {
+	for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
+		if !filepath.IsAbs(entry) {
+			return fmt.Sprintf("PATH has the empty or relative entry %q in front of it", ui.PrintableN(entry, 200))
+		}
+		if filepath.Join(entry, name) == hit {
+			return ""
+		}
+		// What is not there yet can be created by whoever can write above it.
+		dir := filepath.Clean(entry)
+		for {
+			if _, err := os.Stat(dir); err == nil {
+				break
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+		chains := []string{dir}
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil && resolved != dir {
+			chains = append(chains, resolved)
+		}
+		for _, from := range chains {
+			if fault := chainFault(from, uid, top); fault != "" {
+				return "PATH lists " + ui.PrintableN(entry, 200) + " in front of it, and " + fault
+			}
 		}
 	}
 	return ""
@@ -96,8 +166,9 @@ func toolFinding(p paths.Paths) []string {
 				tool + " could be replaced by an account other than root: " + fault + ".",
 				"This run hands it the keystore password and the validator's secret keys;",
 				"a tool another account can replace would receive them.",
-				"Make the tool and its directory root-owned and not writable by group or",
-				"others (chown root:root, chmod go-w).",
+				"The tool, its directory and every directory above it have to be root-owned and",
+				"not writable by group or others (chown root:root, chmod go-w), and so does every",
+				"PATH entry in front of the tool's: take out of PATH what is not.",
 			}
 		}
 	}
@@ -131,9 +202,17 @@ func dryRunKeyTools(c *ui.Console, p paths.Paths) int {
 
 // ── the keystore password ────────────────────────────────────────────
 
-// passwordFinding is the refusal for a KEYSTORE_PASSWORD line that can be
-// read two ways; nil when the variable is simply not set.
+// passwordFinding is the refusal for a .env that is not a plain small file,
+// or for a KEYSTORE_PASSWORD line that can be read two ways; nil when the
+// variable is simply not set.
 func passwordFinding(envFile string) []string {
+	if why := nodeconf.EnvFileProblem(envFile); why != "" {
+		return []string{
+			"Cannot read " + envFile + ": " + why + ".",
+			"The file belongs to the monad account and is read here as root: it has to be a",
+			"regular file, not a symbolic link, of at most 1 MiB.",
+		}
+	}
 	why := nodeconf.KeystorePasswordProblem(envFile)
 	if why == "" {
 		return nil
@@ -146,12 +225,19 @@ func passwordFinding(envFile string) []string {
 	}
 }
 
-// noPassword is the live run's stop when .env yields no usable password.
-func noPassword(envFile string) error {
-	if f := passwordFinding(envFile); f != nil {
-		return ui.Die(f[0], append(f[1:], "Nothing has been changed.")...)
+// noPassword is the live run's stop when .env yields no usable password. It
+// is reached before the state is consulted, so also on a resume into a
+// begun cutover, where the services are down and files may be placed: the
+// refusal says which of the two it is, and what to run next.
+func (r *Run) noPassword() error {
+	next := "Nothing has been changed. Fix the file, then re-run."
+	if r.st.Get("cutover_started") == "1" {
+		next = "The cutover had already begun; nothing more was changed. Fix the file, then run: " + r.opt.Argv0 + " --resume"
 	}
-	return ui.Die("KEYSTORE_PASSWORD not set in " + envFile)
+	if f := passwordFinding(r.p.EnvFile); f != nil {
+		return ui.Die(f[0], append(f[1:], next)...)
+	}
+	return ui.Die("KEYSTORE_PASSWORD not set in "+r.p.EnvFile, next)
 }
 
 // ownKeystoreFinding opens the node's own keystores with the password as

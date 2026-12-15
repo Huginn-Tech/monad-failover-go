@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/s0urledd/monad-failover-go/internal/place"
 	"github.com/s0urledd/monad-failover-go/internal/testutil"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
 )
@@ -215,60 +216,181 @@ func TestManualIKMEntryIsRefusedWithoutATerminal(t *testing.T) {
 	}
 }
 
-// A key tool is judged by who could replace it: the directory it is found
-// in, the file behind a symlink, and that file's directory.
-func TestKeyToolAnotherAccountCouldReplaceIsFound(t *testing.T) {
-	// the fault names the resolved path; t.TempDir honours the umask
-	private := func() string {
-		d, err := filepath.EvalSymlinks(t.TempDir())
-		if err == nil {
-			err = os.Chmod(d, 0o700)
+// Once the cutover has begun, a refused .env does not claim that nothing was
+// changed, and it names the resume.
+func TestRefusedPasswordLineAfterTheCutoverBeganNamesTheResume(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	old := place.Rename
+	place.Rename = func(a, b string) error {
+		if b == h.p.BlsKey {
+			return errors.New("simulated rename failure")
 		}
-		if err != nil {
+		return os.Rename(a, b)
+	}
+	defer func() { place.Rename = old }()
+	if code, out := h.normalRun(); code != 1 || h.stateValue("cutover_started") != "1" {
+		t.Fatalf("setup: exit %d:\n%s", code, out)
+	}
+	os.WriteFile(h.p.EnvFile, []byte("KEYSTORE_PASSWORD='testpass'\nKEYSTORE_PASSWORD='testpass'\n"), 0o600)
+	code, out := h.run(resumeStdin, Options{Resume: true, PublicIP: publicIP})
+	if code != 1 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	expect(t, out, "cannot be used: the file has more than one KEYSTORE_PASSWORD line.",
+		"The cutover had already begun; nothing more was changed.", "then run: monad-failover --resume")
+	reject(t, out, "Nothing has been changed.", "Cutover confirmed")
+	if strings.Contains(h.mockLog(), "systemctl start") {
+		t.Error("services were started")
+	}
+}
+
+// A .env that is not a plain file is refused with what it is, by the dry
+// run and by the live run: this tool reads it as root and follows no link.
+func TestEnvFileThatIsASymlinkIsRefusedWithTheReason(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	moved := h.p.EnvFile + ".real"
+	if err := os.Rename(h.p.EnvFile, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, h.p.EnvFile); err != nil {
+		t.Fatal(err)
+	}
+	want := "Cannot read " + h.p.EnvFile + ": " + h.p.EnvFile + " is a symbolic link."
+	code, out := h.dryRun(h.keys)
+	if code != 1 {
+		t.Fatalf("dry run exit %d:\n%s", code, out)
+	}
+	expect(t, out, want, "Preflight failed")
+	reject(t, out, "KEYSTORE_PASSWORD set", "KEYSTORE_PASSWORD not set")
+	code, out = h.normalRun()
+	if code != 1 {
+		t.Fatalf("live exit %d:\n%s", code, out)
+	}
+	expect(t, out, want, "Nothing has been changed.")
+	h.assertServicesUntouched()
+	if h.stateExists() {
+		t.Error("state written by the refused run")
+	}
+}
+
+// A key tool is judged by who could replace it, or put another in front of
+// it: the directory it is found in, the file behind a symlink, that file's
+// directory, the directories above them, and the PATH entries that come
+// first.
+func TestKeyToolAnotherAccountCouldReplaceIsFound(t *testing.T) {
+	// One private directory stands in for the filesystem root: what lies
+	// above a temporary directory is not this test's to judge. The faults
+	// name resolved paths, and t.TempDir honours the umask.
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err == nil {
+		err = os.Chmod(base, 0o700)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := func(parts ...string) string {
+		d := filepath.Join(append([]string{base}, parts...)...)
+		if err := os.Mkdir(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		return d
 	}
-	bin, store := private(), private()
-	tool := filepath.Join(bin, "mf-key-tool")
-	if err := os.WriteFile(tool, []byte("#!/bin/sh\n"), 0o700); err != nil {
-		t.Fatal(err)
+	script := func(path string) {
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	t.Setenv("PATH", bin)
 	uid := os.Geteuid()
-	if fault := toolFault("mf-key-tool", uid); fault != "" {
-		t.Fatalf("a private tool was refused: %s", fault)
+	fault := func(name string) string { return toolFaultBelow(name, uid, base) }
+	open := func(dir string) string { return dir + " is open to group or others (mode 777)" }
+
+	bin, store := private("bin"), private("store")
+	tool := filepath.Join(bin, "mf-key-tool")
+	script(tool)
+	t.Setenv("PATH", bin)
+	if got := fault("mf-key-tool"); got != "" {
+		t.Fatalf("a private tool was refused: %s", got)
 	}
-	if fault := toolFault("mf-no-such-tool", uid); fault != "" {
-		t.Errorf("a missing tool is the command check's finding: %s", fault)
+	if got := fault("mf-no-such-tool"); got != "" {
+		t.Errorf("a missing tool is the command check's finding: %s", got)
 	}
-	if fault := toolFault("mf-key-tool", uid+1); !strings.Contains(fault, "is owned by uid") {
-		t.Errorf("foreign owner: %q", fault)
+	if got := toolFaultBelow("mf-key-tool", uid+1, base); !strings.Contains(got, "is owned by uid") {
+		t.Errorf("foreign owner: %q", got)
 	}
 	os.Chmod(tool, 0o775)
-	if fault := toolFault("mf-key-tool", uid); !strings.Contains(fault, tool+" is open to group or others (mode 775)") {
-		t.Errorf("writable tool: %q", fault)
+	if got := fault("mf-key-tool"); !strings.Contains(got, tool+" is open to group or others (mode 775)") {
+		t.Errorf("writable tool: %q", got)
 	}
 	os.Chmod(tool, 0o755)
 	os.Chmod(bin, 0o777)
-	if fault := toolFault("mf-key-tool", uid); !strings.Contains(fault, bin+" is open to group or others (mode 777)") {
-		t.Errorf("writable directory: %q", fault)
+	if got := fault("mf-key-tool"); !strings.Contains(got, open(bin)) {
+		t.Errorf("writable directory: %q", got)
 	}
 	os.Chmod(bin, 0o700)
 
 	// behind a symlink, the file it points at and that file's directory
 	target := filepath.Join(store, "mf-linked-tool")
-	if err := os.WriteFile(target, []byte("#!/bin/sh\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	script(target)
 	if err := os.Symlink(target, filepath.Join(bin, "mf-linked-tool")); err != nil {
 		t.Fatal(err)
 	}
-	if fault := toolFault("mf-linked-tool", uid); fault != "" {
-		t.Fatalf("a private linked tool was refused: %s", fault)
+	if got := fault("mf-linked-tool"); got != "" {
+		t.Fatalf("a private linked tool was refused: %s", got)
 	}
 	os.Chmod(store, 0o777)
-	if fault := toolFault("mf-linked-tool", uid); !strings.Contains(fault, store+" is open to group or others (mode 777)") {
-		t.Errorf("writable directory behind the symlink: %q", fault)
+	if got := fault("mf-linked-tool"); !strings.Contains(got, open(store)) {
+		t.Errorf("writable directory behind the symlink: %q", got)
+	}
+	os.Chmod(store, 0o700)
+
+	// a directory above the tool's own
+	opt := private("opt")
+	deep := private("opt", "tools")
+	script(filepath.Join(deep, "mf-deep-tool"))
+	t.Setenv("PATH", deep)
+	if got := fault("mf-deep-tool"); got != "" {
+		t.Fatalf("a tool below private directories was refused: %s", got)
+	}
+	os.Chmod(opt, 0o777)
+	if got := fault("mf-deep-tool"); !strings.Contains(got, open(opt)) {
+		t.Errorf("writable directory above the tool: %q", got)
+	}
+	// the sticky bit does not make it a place for a key tool
+	os.Chmod(opt, 0o777|os.ModeSticky)
+	if got := fault("mf-deep-tool"); !strings.Contains(got, open(opt)) {
+		t.Errorf("sticky writable directory above the tool: %q", got)
+	}
+	os.Chmod(opt, 0o700)
+
+	// a PATH entry in front of the tool's
+	early := private("early")
+	absent := filepath.Join(early, "not-there-yet")
+	for _, path := range []string{early + ":" + bin, absent + ":" + bin} {
+		t.Setenv("PATH", path)
+		if got := fault("mf-key-tool"); got != "" {
+			t.Fatalf("PATH %s: a private earlier entry was refused: %s", path, got)
+		}
+	}
+	os.Chmod(early, 0o777)
+	for entry, path := range map[string]string{early: early + ":" + bin, absent: absent + ":" + bin} {
+		t.Setenv("PATH", path)
+		if got := fault("mf-key-tool"); !strings.Contains(got, "PATH lists "+entry+" in front of it, and "+open(early)) {
+			t.Errorf("PATH %s: %q", path, got)
+		}
+	}
+	// behind the tool's own entry it cannot come first
+	t.Setenv("PATH", bin+":"+early)
+	if got := fault("mf-key-tool"); got != "" {
+		t.Errorf("an entry behind the tool's was judged: %s", got)
+	}
+	os.Chmod(early, 0o700)
+	// the current directory, written as an empty entry or by name
+	for _, path := range []string{":" + bin, ".:" + bin, "relative/bin:" + bin} {
+		t.Setenv("PATH", path)
+		if got := fault("mf-key-tool"); !strings.Contains(got, "PATH has the empty or relative entry") {
+			t.Errorf("PATH %s: %q", path, got)
+		}
 	}
 }

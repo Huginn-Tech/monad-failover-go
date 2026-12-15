@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"strconv"
@@ -75,7 +76,8 @@ func (t Tools) ImportKey(ikm []byte, path string) error {
 const recoverOutMax = 64 * 1024
 
 // RecoverPubkey returns the public key printed by `monad-keystore recover`
-// for the keystore at path; "" when the tool fails or the line is absent.
+// for the keystore at path; "" when the tool fails, the line is absent, or
+// what the line holds does not have the shape of a key.
 func (t Tools) RecoverPubkey(path, keyType string) string {
 	pr, pw, err := os.Pipe()
 	if err != nil {
@@ -116,8 +118,19 @@ func (t Tools) RecoverPubkey(path, keyType string) string {
 	if waitErr := cmd.Wait(); waitErr != nil || !whole {
 		return ""
 	}
-	return pubkeyIn(buf[:n], keyType)
+	key := pubkeyIn(buf[:n], keyType)
+	if !pubkeyRe.MatchString(key) {
+		return ""
+	}
+	return key
 }
+
+// pubkeyRe is the shape of a public key in `monad-keystore recover` output:
+// hex, with or without 0x, from 32 bytes (the shortest key form) to 96 (the
+// longest). The compressed keys the tool prints today are 33 bytes for SECP
+// and 48 for BLS. The line is another program's output and what is returned
+// is shown in the plan, so anything else on it is no key.
+var pubkeyRe = regexp.MustCompile(`^(0[xX])?[0-9a-fA-F]{64,192}$`)
 
 // pubkeyIn returns the key from the public-key line of `monad-keystore
 // recover` output for keyType, "" when the line is absent. Only that one

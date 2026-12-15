@@ -1,11 +1,8 @@
 package place
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -61,7 +58,13 @@ func OpenDir(path string) (*Dir, error) {
 		next, err := openat(fd, part, dirFlags, 0)
 		syscall.Close(fd)
 		if err == syscall.ELOOP || err == syscall.ENOTDIR {
-			return nil, fmt.Errorf("%s is a symbolic link or not a directory", cur)
+			// The refusal names the component. Which of the two it is, is
+			// looked up by path, for the wording alone.
+			what := "not a directory"
+			if fi, lerr := os.Lstat(cur); lerr == nil && fi.Mode()&fs.ModeSymlink != 0 {
+				what = "a symbolic link"
+			}
+			return nil, fmt.Errorf("%s is %s", cur, what)
 		}
 		if err != nil {
 			return nil, &os.PathError{Op: "open", Path: cur, Err: err}
@@ -84,17 +87,23 @@ func (d *Dir) Close() error {
 // StillAt reports whether the path the directory was opened at still leads
 // to it. The node opens its files by path: if the path now leads elsewhere,
 // what was written and verified here is not what the node would start from.
+// The path is walked again the way OpenDir walks it: a symlink left on the
+// way does not count, even one that leads back to this directory, because
+// the next OpenDir would refuse it.
 func (d *Dir) StillAt() bool {
-	var held syscall.Stat_t
+	var held, now syscall.Stat_t
 	if err := syscall.Fstat(d.fd, &held); err != nil {
 		return false
 	}
-	fi, err := os.Stat(d.path)
+	again, err := OpenDir(d.path)
 	if err != nil {
 		return false
 	}
-	now, ok := fi.Sys().(*syscall.Stat_t)
-	return ok && now.Dev == held.Dev && now.Ino == held.Ino
+	defer again.Close()
+	if err := syscall.Fstat(again.fd, &now); err != nil {
+		return false
+	}
+	return now.Dev == held.Dev && now.Ino == held.Ino
 }
 
 // join is the path an entry had when the directory was opened, for messages
@@ -142,16 +151,19 @@ func (d *Dir) inspect(name string) (string, *syscall.Stat_t, error) {
 		return "", nil, err
 	}
 	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if st.Size > maxCopy {
+		return "", nil, fmt.Errorf("%s is larger than %d bytes", d.join(name), maxCopy)
+	}
+	sum, err := sumCapped(f, d.join(name))
+	if err != nil {
 		return "", nil, err
 	}
-	return hex.EncodeToString(h.Sum(nil)), st, nil
+	return sum, st, nil
 }
 
 // SHA returns the lowercase hex SHA-256 of the regular file name in the
-// directory, "" when it is missing, unreadable, a symlink or anything else
-// that is not a regular file.
+// directory, "" when it is missing, unreadable, a symlink, anything else
+// that is not a regular file, or larger than a copy may be.
 func (d *Dir) SHA(name string) string {
 	sum, _, _ := d.inspect(name)
 	return sum
@@ -207,6 +219,42 @@ func (d *Dir) create(name string) (*os.File, error) {
 		return nil, &os.PathError{Op: "open", Path: d.join(name), Err: err}
 	}
 	return os.NewFile(uintptr(fd), d.join(name)), nil
+}
+
+// WriteFile puts data under name in the directory, replacing what is there.
+// The content goes into a new file created with O_EXCL, which gets its mode
+// and owner on the descriptor and is written through to disk before it is
+// renamed over the name. No step goes through a path.
+func (d *Dir) WriteFile(name string, data []byte, mode os.FileMode, uid, gid int) error {
+	if !entryName(name) {
+		return fmt.Errorf("%q is not a file name", name)
+	}
+	tmp := tempName(name)
+	f, err := d.create(tmp)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
+		err = f.Chown(uid, gid)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		// Not d.rename: its test hook stands in for the cutover's renames.
+		err = syscall.Renameat(d.fd, tmp, d.fd, name)
+	}
+	if err != nil {
+		d.remove(tmp)
+	}
+	return err
 }
 
 // rename moves one entry over another inside the directory.

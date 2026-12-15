@@ -1,6 +1,7 @@
 package promote
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,9 +69,79 @@ func TestSymlinkedConfigPathIsRefusedBeforeAnythingChanges(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "Cannot use the config directory "+h.p.ConfigDir, "Nothing has been changed.", "set MONAD_HOME to the real path of "+h.p.MonadHome)
+	// the refusal names the part of the path that is the link, and what to do
+	// about a link MONAD_HOME cannot route around
+	refusal := "Cannot use the config directory " + h.p.ConfigDir + ": " + h.p.ConfigDir + " is a symbolic link."
+	expect(t, out, refusal, "If the link is "+h.p.MonadHome+" or above it, set MONAD_HOME",
+		"If it is below, replace the link with the", "Nothing has been changed. Fix the path, then run monad-failover again.")
 	reject(t, out, "Config backed up to")
 	h.assertServicesUntouched()
+
+	// the dry run makes the same check and gives the same explanation
+	code, out = h.dryRun(h.keys)
+	if code != 1 {
+		t.Fatalf("dry run exit %d:\n%s", code, out)
+	}
+	expect(t, out, refusal, "If it is below, replace the link with the", "Preflight failed")
+
+	// a link above the config directory is named as that part of the path
+	h.putBack(moved)
+	bft := filepath.Dir(h.p.ConfigDir)
+	if err := os.Rename(bft, bft+".real"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(bft+".real", bft); err != nil {
+		t.Fatal(err)
+	}
+	code, out = h.dryRun(h.keys)
+	if code != 1 {
+		t.Fatalf("dry run exit %d:\n%s", code, out)
+	}
+	expect(t, out, "Cannot use the config directory "+h.p.ConfigDir+": "+bft+" is a symbolic link.")
+}
+
+// A resume into a begun cutover that cannot open the config directory says
+// so. It does not send the operator to a rollback: the files already placed
+// are intact behind the path.
+func TestResumeIntoBegunCutoverNamesAnUnopenableConfigPath(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	fired := false
+	old := place.Rename
+	place.Rename = func(a, b string) error {
+		if b == h.p.BlsKey && !fired {
+			fired = true
+			return errors.New("simulated rename failure")
+		}
+		return os.Rename(a, b)
+	}
+	defer func() { place.Rename = old }()
+	if code, out := h.normalRun(); code != 1 || h.stateValue("cutover_started") != "1" {
+		t.Fatalf("setup: exit %d:\n%s", code, out)
+	}
+	moved := h.p.ConfigDir + ".moved"
+	if err := os.Rename(h.p.ConfigDir, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, h.p.ConfigDir); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out := h.run(resumeStdin, Options{Resume: true, PublicIP: publicIP})
+	if code != 1 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	expect(t, out, "Cannot open the config directory "+h.p.ConfigDir+" safely: "+h.p.ConfigDir+" is a symbolic link.",
+		"the services are stopped and masked and must stay so", "then continue with: monad-failover --resume")
+	reject(t, out, "is neither intact in staging nor in place", "Restore this node's previous identity from", "VALIDATOR PROMOTION COMPLETE")
+	h.servicesLeftDown()
+
+	h.putBack(moved)
+	code, out = h.run(resumeStdin, Options{Resume: true, PublicIP: publicIP})
+	if code != 0 {
+		t.Fatalf("resume exit %d:\n%s", code, out)
+	}
+	expect(t, out, "SECP key already in place from a previous cutover attempt", "BLS key placed", "node.toml placed", "VALIDATOR PROMOTION COMPLETE")
 }
 
 // Swapped while the services were being stopped: the run must not follow the
