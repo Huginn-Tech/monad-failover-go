@@ -195,6 +195,14 @@ func (r *Run) Promote() error {
 	if _, err := os.Stat(r.p.EnvFile); err != nil {
 		return ui.Die(".env not found: " + r.p.EnvFile)
 	}
+	// The cutover reaches the config directory without following a symlink.
+	// A layout it could not open is refused here, before any work, and not
+	// with the services already stopped.
+	if r.st.Get("cutover_started") != "1" {
+		if err := r.checkConfigDir(); err != nil {
+			return err
+		}
+	}
 	if _, _, err := r.placementOwner(); err != nil {
 		return ui.Die("Cannot resolve the monad service account; refusing to prepare a cutover.")
 	}
@@ -545,12 +553,16 @@ func (r *Run) backupConfig() error {
 			return ui.Die("Cannot back up required identity file: " + src)
 		}
 		if err := place.CopyPreserve(src, filepath.Join(r.backupDir, f)); err != nil {
-			return ui.Die("Could not back up " + src + " to " + r.backupDir)
+			return ui.Die("Could not back up "+src+" to "+r.backupDir, err.Error(), "Nothing has been changed.")
 		}
 	}
-	if _, err := os.Stat(r.p.PubkeyList); err == nil {
-		if err := place.CopyPreserve(r.p.PubkeyList, filepath.Join(r.backupDir, filepath.Base(r.p.PubkeyList))); err != nil {
-			return ui.Die("Could not back up " + r.p.PubkeyList + " to " + r.backupDir)
+	// The node does not read the listing. A symlink or anything else that is
+	// not a plain file is left out of the backup, not followed.
+	if fi, err := os.Lstat(r.p.PubkeyList); err == nil {
+		if !fi.Mode().IsRegular() {
+			r.c.Warn(r.p.PubkeyList + " is not a regular file; it is not part of the backup.")
+		} else if err := place.CopyPreserve(r.p.PubkeyList, filepath.Join(r.backupDir, filepath.Base(r.p.PubkeyList))); err != nil {
+			return ui.Die("Could not back up "+r.p.PubkeyList+" to "+r.backupDir, err.Error(), "Nothing has been changed.")
 		}
 	}
 	r.c.OK("Config backed up to " + r.backupDir)
@@ -710,7 +722,7 @@ func (r *Run) configure() error {
 	// Never touch the live node.toml before cutover. An abort at the plan
 	// must leave the full node identity unchanged.
 	if err := place.CopyPreserve(r.p.NodeToml, r.d.TomlNew); err != nil {
-		return ui.Die("Could not copy " + r.p.NodeToml + " to staging")
+		return ui.Die("Could not copy "+r.p.NodeToml+" to staging", err.Error(), "Nothing has been changed.")
 	}
 
 	if err := r.chooseBeneficiary(); err != nil {

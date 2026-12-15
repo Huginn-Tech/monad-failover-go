@@ -81,6 +81,10 @@ func TestUnansweredPeersEndTheWaitWithTheReason(t *testing.T) {
 	if len(saved) != 1 || h.read(saved[0]) != "[[peers]]\n" {
 		t.Fatalf("peer list not saved: %v", saved)
 	}
+	// the copy is private whatever mode the node's own file had
+	if fi, err := os.Stat(saved[0]); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("saved peer list mode: %v %v", fi, err)
+	}
 
 	// One answered ping is a node that is joining: the ordinary wait applies.
 	f, _ := os.OpenFile(journal, os.O_APPEND|os.O_WRONLY, 0o644)

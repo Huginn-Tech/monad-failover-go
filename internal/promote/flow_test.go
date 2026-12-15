@@ -52,6 +52,11 @@ func repoRoot(t *testing.T) string {
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	root := t.TempDir()
+	// The cutover follows no symlink on the way to the config directory; a
+	// TMPDIR that sits behind one must not fail the suite.
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
 	// t.TempDir honours the umask; the directory checks refuse a
 	// group-writable ancestor, so pin it down.
 	if err := os.Chmod(root, 0o700); err != nil {
