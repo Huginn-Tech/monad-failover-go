@@ -56,7 +56,7 @@ installed:
 
 ```bash
 curl -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.4/monad-failover &&
-echo "a0ec74f5d8ffba9f3edebdc5d0917d3f5ca2858540e0a2cf29c2fd3c66b06fe1  monad-failover" | sha256sum -c - &&
+echo "7c4bfbd272e195763094117d92997f4ec9f77fdabe1c148b7a7a034c708ed2fa  monad-failover" | sha256sum -c - &&
 install -m 755 monad-failover /usr/local/bin/monad-failover
 ```
 
