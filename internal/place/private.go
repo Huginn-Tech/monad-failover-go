@@ -87,16 +87,3 @@ func SyncDir(path string) error {
 	defer f.Close()
 	return f.Sync()
 }
-
-// CheckMetadata is checked before unmasking, including on resume.
-func CheckMetadata(path string, uid, gid int) error {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !fi.Mode().IsRegular() || !ok || int(st.Uid) != uid || int(st.Gid) != gid || fi.Mode().Perm() != 0600 {
-		return fmt.Errorf("%s has unexpected ownership or permissions; services remain stopped", path)
-	}
-	return nil
-}

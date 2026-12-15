@@ -81,10 +81,10 @@ func Stop(stdout io.Writer, units ...string) error {
 	return runWithin(StopTimeout, stdout, io.Discard, append([]string{"stop"}, units...)...)
 }
 
-// Enable enables the units. Failure is ignored: enabling is best effort,
-// starting is what gets checked.
-func Enable(units ...string) {
-	_ = run(io.Discard, io.Discard, append([]string{"enable"}, units...)...)
+// Enable enables the units. A failure does not keep them from starting, but
+// they may then not come back after a reboot, so the caller has to say so.
+func Enable(units ...string) error {
+	return run(io.Discard, io.Discard, append([]string{"enable"}, units...)...)
 }
 
 // Start starts the units, passing systemctl's own output through.
