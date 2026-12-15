@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.4-rc.2 — testnet candidate
+
+From the first testnet run of 0.4.4-rc.1. A node moved to the validator key
+four minutes after it had started was not answered by its peers: they still
+tied the address to the key it started with. The record, sequence and
+signature were correct. Nothing in signing or the config layout changes.
+
+- The dry run and the plan warn when `monad-bft` started less than 15
+  minutes ago. A warning, not a stop.
+- The node's `peers.toml` is saved next to the identity backup once the
+  services are stopped. A node nobody answers empties that file. A missing
+  file or a failed copy does not stop the run.
+- After the start the run reads the consensus log: pings sent, none
+  answered and no sync ends the wait at about 40 seconds with exit code 2
+  and the reason, instead of two silent minutes. Without those log lines the
+  wait is as before.
+- The sync wait prints its progress.
+- docs/recovery.md: what to do when peers do not answer after the cutover.
+
 ## 0.4.4-rc.1 — testnet candidate
 
 For Monad 0.16.7 and 0.17.0. Not yet run on a live network; the test run it

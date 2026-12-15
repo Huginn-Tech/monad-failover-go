@@ -12,7 +12,7 @@ server.
 
 | Release | For | Download |
 |---|---|---|
-| `0.4.4-rc.1` | Monad 0.16.7 and 0.17.0. Testnet candidate: not yet proven on a live network | [v0.4.4-rc.1](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.4-rc.1) |
+| `0.4.4-rc.2` | Monad 0.16.7 and 0.17.0. Testnet candidate: not yet proven on a live network | [v0.4.4-rc.2](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.4-rc.2) |
 | `0.4.2` | Monad 0.16.x | [v0.4.2](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.2) |
 
 All versions are on the [releases page](https://github.com/Huginn-Tech/monad-failover-go/releases).
@@ -22,6 +22,10 @@ Do not use any version on a mainnet validator before 1.0.
 
 - **A synced full node** with the standard Monad setup and `KEYSTORE_PASSWORD`
   set in `/home/monad/.env`.
+- **That node running for at least 15 minutes since its last start.** Peers
+  remember for a few minutes which key answered from an address and do not
+  answer another key there. The dry run and the plan warn when `monad-bft`
+  started more recently; in an emergency you decide.
 - **Your validator's `secp-backup` and `bls-backup`**: the text backups that
   hold the secret IKM, not the encrypted `id-secp` / `id-bls` keystores. Put
   them in a private directory of their own on the target (directory `700`,
@@ -44,7 +48,7 @@ On the target node, as root. The checksum is verified before the binary is
 installed:
 
 ```bash
-curl -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.4-rc.1/monad-failover &&
+curl -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.4-rc.2/monad-failover &&
 echo "426911a221b6b70649427c7eeab414b700a924103461df7330603e166109eb44  monad-failover" | sha256sum -c - &&
 install -m 755 monad-failover /usr/local/bin/monad-failover
 ```
@@ -57,7 +61,7 @@ checksum as the release binary.
 
 ```bash
 git clone https://github.com/Huginn-Tech/monad-failover-go &&
-cd monad-failover-go && git checkout v0.4.4-rc.1 &&
+cd monad-failover-go && git checkout v0.4.4-rc.2 &&
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o monad-failover ./cmd/monad-failover &&
 sha256sum monad-failover &&
 install -m 755 monad-failover /usr/local/bin/monad-failover
@@ -127,9 +131,10 @@ switch there is no new sync prompt.
 2. **Shows the plan for confirmation.** Host, public IP, both public keys, what
    the Foundation lists for them, sequence, beneficiary and node name, each
    with where it came from. Answering no removes everything it prepared.
-3. **Switches.** Stops the services, places the keys and config, checks them
-   and starts the services as the validator. Then it checks service health
-   and sync and writes fresh key backups.
+3. **Switches.** Stops the services, saves the node's peer list, places the
+   keys and config, checks them and starts the services as the validator.
+   Then it checks service health, whether peers answer, and sync, and writes
+   fresh key backups.
 
 ## If the run stops
 
@@ -142,7 +147,7 @@ to.
 |---|---|
 | `0` | Migration complete. Sync was verified or explicitly skipped with a warning. Check participation independently. |
 | `1` | Stopped. The last lines say why and give the next command |
-| `2` | The switch is done and the services run, but sync is not confirmed yet. Run `--resume` again later |
+| `2` | The switch is done and the services run, but sync is not confirmed yet. Run `--resume` again later. If the last lines say peers are not answering, follow [docs/recovery.md](docs/recovery.md#peers-do-not-answer-after-the-cutover) first |
 
 Logs are in `/var/lib/monad-failover/logs/`. This node's previous identity is
 saved under `/var/lib/monad-failover/backup/failover-<time>-<id>/`.

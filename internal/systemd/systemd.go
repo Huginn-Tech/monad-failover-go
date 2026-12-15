@@ -2,11 +2,14 @@
 package systemd
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -120,4 +123,70 @@ func Masked(unit string) (bool, error) {
 		return false, nil
 	}
 	return false, fmt.Errorf("cannot establish persistent mask state for %s (%q): %v", unit, value, err)
+}
+
+// ActiveFor returns how long an active unit has been running since it last
+// started. false when that cannot be established: the unit is not active,
+// or the answer is not a time this host can be compared with.
+func ActiveFor(unit string) (time.Duration, bool) {
+	if !IsActive(unit) {
+		return 0, false
+	}
+	var out bytes.Buffer
+	if err := run(&out, io.Discard, "show", "--property=ActiveEnterTimestampMonotonic", "--value", unit); err != nil {
+		return 0, false
+	}
+	// microseconds since boot, on the clock /proc/uptime counts in seconds
+	started, err := strconv.ParseInt(strings.TrimSpace(out.String()), 10, 64)
+	if err != nil || started <= 0 {
+		return 0, false
+	}
+	raw, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return 0, false
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(string(raw)), " ")
+	up, err := strconv.ParseFloat(first, 64)
+	if err != nil {
+		return 0, false
+	}
+	d := time.Duration(up*float64(time.Second)) - time.Duration(started)*time.Microsecond
+	if d < 0 {
+		return 0, false
+	}
+	return d, true
+}
+
+// JournalCount reads the unit's journal for the last `since` and counts the
+// lines containing each needle. false when the journal cannot be read in
+// time; the counts are then meaningless.
+func JournalCount(unit string, since time.Duration, needles ...string) ([]int, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "journalctl", "-u", unit, "--no-pager", "-q", "-o", "cat",
+		fmt.Sprintf("--since=-%ds", int(since/time.Second)))
+	cmd.Stderr = io.Discard
+	pipe, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return nil, false
+	}
+	counts := make([]int, len(needles))
+	sc := bufio.NewScanner(pipe)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := sc.Bytes()
+		for i, n := range needles {
+			if bytes.Contains(line, []byte(n)) {
+				counts[i]++
+			}
+		}
+	}
+	scanErr := sc.Err()
+	if scanErr != nil {
+		_, _ = io.Copy(io.Discard, pipe)
+	}
+	if err := cmd.Wait(); err != nil || scanErr != nil {
+		return nil, false
+	}
+	return counts, true
 }

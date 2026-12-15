@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Mock journalctl: prints the file MOCK_JOURNAL names, nothing when unset.
+if [[ -n "${MOCK_JOURNAL:-}" ]]; then cat "$MOCK_JOURNAL"; fi
+exit 0

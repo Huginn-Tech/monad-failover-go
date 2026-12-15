@@ -163,6 +163,13 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 		fails++
 	} else {
 		c.OK(units.found())
+		if lines := freshStartLines(); lines != nil {
+			c.Warn(lines[0])
+			for _, l := range lines[1:] {
+				c.Println(l)
+			}
+			warns++
+		}
 	}
 
 	warns += checkRPC(c)

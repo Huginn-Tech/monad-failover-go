@@ -44,6 +44,38 @@ grep -E '^(last_step|cutover_started|swap_done)=' /var/lib/monad-failover/state
 Logs are in `/var/lib/monad-failover/logs/`. The current run's state is
 `/var/lib/monad-failover/state`. Read it as text, never source it as shell code.
 
+## Peers do not answer after the cutover
+
+The run ends with exit code 2 and `Peers are not answering this node`. The
+services run, but no peer answers the node's discovery pings: it does not
+sync and the validator does not participate.
+
+This happens when the validator key is placed on a node that started only
+minutes earlier. Peers still tie the address to the key the node started
+with and do not answer another key there until they have dropped that entry.
+The node then gives up on every peer and writes an empty `peers.toml`, so
+restarting it does not help by itself.
+
+On this server, as root. The validator stays down while you wait:
+
+```bash
+backup=/var/lib/monad-failover/backup/failover-YYYYMMDD-HHMMSS-NNNNNNNNNN   # the one this run printed
+systemctl stop monad-bft monad-execution monad-rpc
+# wait until ten minutes have passed since the services were stopped for the swap
+cp -a "$backup/peers.toml" /home/monad/monad-bft/config/peers.toml
+systemctl start monad-bft monad-execution monad-rpc
+monad-failover --resume
+```
+
+Omit `monad-rpc` if it is not installed. Ten minutes was enough on testnet;
+it is each peer's own setting, not a protocol constant. If peers still do
+not answer, repeat with a longer wait.
+
+If the old server is intact and waiting is not acceptable, the validator can
+go back there instead: stop the services here with `systemctl disable --now`
+first, then start the old server with a newly signed record of a higher
+sequence than this run published.
+
 ## Restoring this target to its previous full-node identity
 
 This is a manual alternative when resume cannot finish and the validator has
