@@ -152,9 +152,9 @@ fails. These are the default installation paths; review any custom paths first.
 4. Restore the complete set, then compare every file before starting services:
 
    ```bash
-   runuser -u monad -- install -m 600 /dev/stdin "$config/id-secp" < "$backup/id-secp" &&
-   runuser -u monad -- install -m 600 /dev/stdin "$config/id-bls" < "$backup/id-bls" &&
-   runuser -u monad -- install -m 600 /dev/stdin "$config/node.toml" < "$backup/node.toml" &&
+   for f in id-secp id-bls node.toml; do
+     runuser -u monad -- sh -c 'umask 077; cat > "$1"' sh "$config/$f" < "$backup/$f" || break
+   done &&
    cmp "$backup/id-secp" "$config/id-secp" &&
    cmp "$backup/id-bls" "$config/id-bls" &&
    cmp "$backup/node.toml" "$config/node.toml"

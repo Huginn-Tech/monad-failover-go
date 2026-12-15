@@ -46,7 +46,7 @@ modules; every import is from the Go standard library. Concretely, it:
   signing, the run asks for the address (`--public-ip` gives it up front).
   All of these requests use Go's standard HTTP client, which honours
   `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` from the environment and
-  follows redirects
+  follows redirects, though never from https to another scheme
 - reads `/proc/net/tcp` and `/proc/net/tcp6` in the dry run to report RPC
   ports listening on non-loopback addresses, and `/proc/uptime` to tell how
   long `monad-bft` has been running

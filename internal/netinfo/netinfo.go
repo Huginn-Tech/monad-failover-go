@@ -4,6 +4,7 @@ package netinfo
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -64,11 +65,20 @@ func ValidPort(s string) bool {
 var DefaultIPURLs = []string{"https://ifconfig.me/ip", "https://api.ipify.org", "https://icanhazip.com"}
 
 // Client is an HTTP client restricted to IPv4: 10 s to connect, total as
-// given.
+// given. A request that began over https is not followed to another scheme.
 func Client(total time.Duration) *http.Client {
 	d := &net.Dialer{Timeout: 10 * time.Second}
 	return &http.Client{
 		Timeout: total,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+				return errors.New("redirect leaves https")
+			}
+			return nil
+		},
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 				return d.DialContext(ctx, "tcp4", addr)
