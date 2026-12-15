@@ -17,27 +17,34 @@ host name and IP address are replaced; the waits are shortened.
 
 | Release | For | Download |
 |---|---|---|
+| `0.4.5` | Monad 0.16.7 and 0.17.0 | [v0.4.5](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.5) |
 | `0.4.4` | Monad 0.16.7 and 0.17.0 | [v0.4.4](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.4) |
 | `0.4.2` | Monad 0.16.x | [v0.4.2](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.2) |
 
 All versions are on the [releases page](https://github.com/Huginn-Tech/monad-failover-go/releases).
 `0.4.4` moved a testnet validator to a second server and back on Monad
-0.17.0. Mainnet uses the same procedure and the same tool; this version has
-not yet moved a mainnet validator.
+0.17.0; `0.4.5` is that version with security hardening and has not itself
+moved a validator. Mainnet uses the same procedure and the same tool; no
+version has yet moved a mainnet validator.
 
 ## Before you start
 
 - **A synced full node** with the standard Monad setup and `KEYSTORE_PASSWORD`
   set in `/home/monad/.env`.
+- **No symbolic links in the node's paths.** `/home/monad/monad-bft/config`
+  must be reached without a symbolic link, and `/home/monad/.env` must be a
+  regular file. If the link is `/home/monad` or above it, set `MONAD_HOME`
+  to the real path.
 - **That node running for at least 15 minutes since its last start.** Peers
   remember for a few minutes which key answered from an address and do not
   answer another key there. The dry run and the plan warn when `monad-bft`
   started more recently; in an emergency you decide.
 - **Your validator's `secp-backup` and `bls-backup`**: the text backups that
   hold the secret IKM, not the encrypted `id-secp` / `id-bls` keystores. Put
-  them in a private directory of their own on the target (directory `700`,
-  files `600`), not in `/opt/monad/backup`, which holds this node's own
-  backups. They are unencrypted secrets; keep copies off the server.
+  them in a private directory of their own on the target (root-owned,
+  directory `700`, files `600`), not in `/opt/monad/backup`, which holds
+  this node's own backups. They are unencrypted secrets; keep copies off the
+  server.
 - **The validator's beneficiary address, `node_name` and both public keys**,
   to compare against the plan the tool shows.
 - **The old validator stopped, and unable to start again.** On the old server:
@@ -56,7 +63,7 @@ installed. The download goes to a new directory only root can write to:
 
 ```bash
 cd "$(mktemp -d)" &&
-curl --proto '=https' -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.4/monad-failover &&
+curl --proto '=https' -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.5/monad-failover &&
 echo "7c4bfbd272e195763094117d92997f4ec9f77fdabe1c148b7a7a034c708ed2fa  monad-failover" | sha256sum -c - &&
 install -m 755 monad-failover /usr/local/bin/monad-failover
 ```
@@ -69,7 +76,7 @@ checksum as the release binary.
 
 ```bash
 git clone https://github.com/Huginn-Tech/monad-failover-go &&
-cd monad-failover-go && git checkout v0.4.4 &&
+cd monad-failover-go && git checkout v0.4.5 &&
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o monad-failover ./cmd/monad-failover &&
 sha256sum monad-failover &&
 install -m 755 monad-failover /usr/local/bin/monad-failover
@@ -97,7 +104,7 @@ monad-failover --backup-dir /path/to/validator-backups \
 
 | Flag | Effect |
 |---|---|
-| `--dry-run` | Checks only; nothing is changed |
+| `--dry-run` | Checks only; nothing is changed. Opens this node's own keystores once with the `.env` password, to prove it works |
 | `--backup-dir PATH` | Directory holding the validator's two backup files. Asked for if omitted |
 | `--beneficiary 0xADDRESS` | Beneficiary address. Blank keeps the one already in this node's config |
 | `--node-name NAME` | `node_name` taken over from the old validator |
@@ -190,16 +197,16 @@ A validator the Foundation lists with a different BLS key than the one in
 your backup stops the preparation: the two backup files almost certainly
 belong to different validators.
 
-The binary is static. It calls `systemctl`, `monad-keystore`,
-`monad-sign-name-record` and, when installed, `monad-status`.
+The binary is static. It calls `systemctl`, `journalctl`, `monad-keystore`,
+`monad-sign-name-record`, `clear` and, when installed, `monad-status`.
 
 ## More
 
 - [SECURITY.md](SECURITY.md): how keys are handled, what is written where,
   and every outside request the tool makes.
 - [CHANGELOG.md](CHANGELOG.md): what changed in each version.
-- [docs/testnet-017.md](docs/testnet-017.md): the testnet run behind this
-  version, step by step, with the result of each.
+- [docs/testnet-017.md](docs/testnet-017.md): the testnet run of `0.4.4`,
+  step by step, with the result of each.
 
 To remove the tool: `rm -- /usr/local/bin/monad-failover`. Everything it wrote
 is under `/var/lib/monad-failover/`; copy the key backups off the server

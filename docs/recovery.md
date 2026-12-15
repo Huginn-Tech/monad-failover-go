@@ -44,6 +44,16 @@ completed and the last row applies.
   `--resume` to recheck. Keep RPC closed to the public.
 - Backup export failed: preserve the validator backup files you supplied and
   the timestamped `.bak` copies. Fix the reported cause, then run `--resume`.
+- The config directory was replaced or cannot be opened: the message names
+  the part of `/home/monad/monad-bft/config` that is a symbolic link or not
+  a directory, or says the path no longer leads to the directory the run
+  wrote to. The run has unmasked and started nothing; do not start the
+  services. Make every part of that path a real directory again, and put
+  the directory back if it was moved aside. It must hold `id-secp`, `id-bls`
+  and `node.toml`: without `swap_done=1` each is this node's own file as in
+  the backup or already the validator's, with it all three are the
+  validator's. Then run `monad-failover --resume`, which checks them against
+  what it recorded before anything is started.
 
 Logs are in `/var/lib/monad-failover/logs/`. The current run's state is
 `/var/lib/monad-failover/state`. Read it as text, never source it as shell code.
@@ -149,6 +159,11 @@ fails. These are the default installation paths; review any custom paths first.
    cmp "$backup/id-bls" "$config/id-bls" &&
    cmp "$backup/node.toml" "$config/node.toml"
    ```
+
+   If the config directory is root-owned (the stricter setup in
+   [SECURITY.md](../SECURITY.md)), use
+   `install -o monad -g monad -m 600 "$backup/id-secp" "$config/id-secp"`
+   for each of the three files instead.
 
    If `pubkey-secp-bls` was backed up, restore that public-key listing to
    `/home/monad/pubkey-secp-bls` as well. If any copy or comparison fails, leave
