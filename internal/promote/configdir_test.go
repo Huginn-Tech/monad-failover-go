@@ -52,6 +52,27 @@ func (h *harness) putBack(moved string) {
 	}
 }
 
+// A config path that already has a symlink in it is refused at the start of
+// the run, not with the services stopped.
+func TestSymlinkedConfigPathIsRefusedBeforeAnythingChanges(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	moved := h.p.ConfigDir + ".real"
+	if err := os.Rename(h.p.ConfigDir, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, h.p.ConfigDir); err != nil {
+		t.Fatal(err)
+	}
+	code, out := h.normalRun()
+	if code != 1 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	expect(t, out, "Cannot use the config directory "+h.p.ConfigDir, "Nothing has been changed.", "set MONAD_HOME to the real path of "+h.p.MonadHome)
+	reject(t, out, "Config backed up to")
+	h.assertServicesUntouched()
+}
+
 // Swapped while the services were being stopped: the run must not follow the
 // symlink, must write nothing where it points, and must finish once the
 // directory is back.
