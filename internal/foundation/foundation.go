@@ -41,6 +41,10 @@ const (
 	NoteBLSMismatch = "BLS key does not match the snapshot entry"
 )
 
+// NoteSeqTooLarge is a snapshot problem: the published sequence leaves no
+// higher value within SeqSaneMax, so it is neither suggested nor enforced.
+const NoteSeqTooLarge = "snapshot sequence is implausibly large"
+
 type snapshot struct {
 	Network    string          `json:"network"`
 	ChainID    json.RawMessage `json:"chain_id"`
@@ -140,14 +144,17 @@ func Lookup(body []byte, fetchErr error, network, secp, bls string, maxAge time.
 		return Result{}, "snapshot is not complete JSON"
 	}
 
+	// Both notes quote the document, and every caller prints its note: what
+	// is quoted is made printable and short here, once.
 	if snap.Network != network {
-		n := snap.Network
+		n := ui.Printable(snap.Network)
 		if n == "" {
 			n = "unknown"
 		}
 		return Result{}, "snapshot is for '" + n + "', not " + network
 	}
 	if chain := rawScalar(snap.ChainID); chain != wantChain {
+		chain = ui.Printable(chain)
 		if chain == "" {
 			chain = "unknown"
 		}
@@ -201,8 +208,15 @@ func Lookup(body []byte, fetchErr error, network, secp, bls string, maxAge time.
 		return found, "sequence out of usable range"
 	}
 	seq, err := strconv.ParseUint(seqText, 10, 64)
-	if err != nil || seq > SeqSaneMax {
+	if err != nil {
 		return found, "sequence out of usable range"
+	}
+	// The migration needs a sequence above the published one. A published
+	// value with nothing above it in range cannot be a floor: it would
+	// refuse every number the operator could enter. It is reported as
+	// unusable, and the operator supplies the sequence.
+	if seq >= SeqSaneMax {
+		return found, NoteSeqTooLarge
 	}
 	found.Seq, found.AgeHours = seq, age/3600
 	return found, ""

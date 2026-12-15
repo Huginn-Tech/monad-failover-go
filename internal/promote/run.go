@@ -38,6 +38,11 @@ type Options struct {
 	Seq          string // --seq, validated by the caller
 	Version      string
 	Argv0        string // how the tool was invoked, for "re-run with" hints
+
+	// Notices are the warnings main printed before it cleared the screen
+	// (hardening that did not apply, environment overrides). They are said
+	// again once the run log is open, so they stay on screen and on disk.
+	Notices []string
 }
 
 // Run holds everything one live run knows.
@@ -70,6 +75,7 @@ type Run struct {
 	cachedIP      string
 	detectedIP    string // what the host reports, for comparison with --public-ip
 	enteredIP     string // typed by the operator when detection failed
+	ipNote        string // why detection failed, when the services contradicted each other
 	nodeName      string
 
 	// what the Foundation snapshot said about the imported keys, for the plan
@@ -169,6 +175,9 @@ func (r *Run) startLog() error {
 func (r *Run) Promote() error {
 	if err := r.startLog(); err != nil {
 		return err
+	}
+	for _, n := range r.opt.Notices {
+		r.c.Warn(n)
 	}
 	r.c.Header(r.opt.Version)
 
@@ -442,7 +451,7 @@ func (r *Run) detectNetwork() error {
 			want = "143"
 		}
 		if chain != want {
-			return ui.Die("node.toml says network_name "+r.network+" but chain_id "+chain+" (expected "+want+").",
+			return ui.Die("node.toml says network_name "+r.network+" but chain_id "+ui.Printable(chain)+" (expected "+want+").",
 				"The config is inconsistent. Fix it before migrating.")
 		}
 	}
@@ -456,7 +465,7 @@ func (r *Run) detectNetwork() error {
 // mismatch; it never replaces the operator's value.
 func (r *Run) publicIP() string {
 	if r.cachedIP == "" {
-		r.cachedIP = netinfo.DetectPublicIPv4(r.p.IPURLs...)
+		r.cachedIP, r.ipNote = netinfo.DetectPublicIPv4Note(r.p.IPURLs...)
 		r.detectedIP = r.cachedIP
 	}
 	switch {
@@ -479,6 +488,9 @@ func (r *Run) ensureIP() error {
 		return nil
 	}
 	r.c.Warn("Could not detect this server's public IPv4 address.")
+	if r.ipNote != "" {
+		r.c.Println("  " + r.ipNote)
+	}
 	r.c.Println("  Enter the address peers reach this node at (or re-run with --public-ip).")
 	ans, err := r.c.Ask("public IPv4")
 	if err != nil {
@@ -486,7 +498,7 @@ func (r *Run) ensureIP() error {
 	}
 	ans = strings.TrimSpace(ans)
 	if !netinfo.ValidIPv4(ans) {
-		return ui.Die("Not a valid IPv4 address: " + ans)
+		return ui.Die("Not a valid IPv4 address: " + ui.Printable(ans))
 	}
 	r.enteredIP = ans
 	return nil
@@ -498,7 +510,7 @@ func (r *Run) locationGuard() error {
 	host, _ := os.Hostname()
 	r.c.Blank()
 	r.c.Println("  This will " + ui.Bold + "promote this full node to validator" + ui.Reset + ".")
-	r.c.Println("  Hostname:  " + ui.Bold + host + ui.Reset)
+	r.c.Println("  Hostname:  " + ui.Bold + ui.Printable(host) + ui.Reset)
 	if err := r.ensureIP(); err != nil {
 		return err
 	}
@@ -772,7 +784,7 @@ func (r *Run) chooseBeneficiary() error {
 		r.c.Println(ui.Bold + "BENEFICIARY" + ui.Reset)
 		r.c.Println("Enter the beneficiary address from the old validator's node.toml.")
 		r.c.Println("Leave blank to keep the address already in this node's config:")
-		r.c.Println("    " + ui.Bold + orNone(cur) + ui.Reset)
+		r.c.Println("    " + ui.Bold + orNone(ui.Printable(cur)) + ui.Reset)
 		if ben, err = r.c.Ask("beneficiary"); err != nil {
 			return err
 		}
@@ -828,7 +840,7 @@ func (r *Run) chooseNodeName() error {
 		r.c.Println(ui.Bold + "NODE NAME" + ui.Reset)
 		r.c.Println("Per the migration docs, this node should take over the old validator's")
 		r.c.Println("node_name during migration. Leave empty to keep the current name:")
-		r.c.Println("    " + ui.Bold + orNone(cur) + ui.Reset)
+		r.c.Println("    " + ui.Bold + orNone(ui.Printable(cur)) + ui.Reset)
 		if name, err = r.c.Ask("node_name"); err != nil {
 			return err
 		}

@@ -23,8 +23,10 @@ var (
 )
 
 // Exposed returns the RPC ports with a listener on a non-loopback address,
-// in Ports order. err is set when the socket tables cannot be read at all,
-// in which case the question could not be answered.
+// in Ports order. err is set when a socket table cannot be read in full, in
+// which case the question could not be answered: half a table must not end
+// in "no listeners found". A host without IPv6 has no tcp6 table, and that
+// alone is not an error.
 func Exposed() ([]int, error) {
 	f4, err := os.Open(procNetTCP)
 	if err != nil {
@@ -32,18 +34,22 @@ func Exposed() ([]int, error) {
 	}
 	defer f4.Close()
 	var r6 io.Reader
-	if f6, err := os.Open(procNetTCP6); err == nil {
+	f6, err := os.Open(procNetTCP6)
+	switch {
+	case err == nil:
 		defer f6.Close()
 		r6 = f6
+	case !os.IsNotExist(err):
+		return nil, err
 	}
-	return exposedFrom(f4, r6), nil
+	return exposedFrom(f4, r6)
 }
 
-func exposedFrom(tcp4, tcp6 io.Reader) []int {
+func exposedFrom(tcp4, tcp6 io.Reader) ([]int, error) {
 	listening := map[int]bool{}
-	scan := func(r io.Reader) {
+	scan := func(r io.Reader) error {
 		if r == nil {
-			return
+			return nil
 		}
 		sc := bufio.NewScanner(r)
 		for sc.Scan() {
@@ -57,16 +63,21 @@ func exposedFrom(tcp4, tcp6 io.Reader) []int {
 			}
 			listening[port] = true
 		}
+		return sc.Err()
 	}
-	scan(tcp4)
-	scan(tcp6)
+	if err := scan(tcp4); err != nil {
+		return nil, err
+	}
+	if err := scan(tcp6); err != nil {
+		return nil, err
+	}
 	var out []int
 	for _, p := range Ports {
 		if listening[p] {
 			out = append(out, p)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // parseLocal decodes the "HEXADDR:HEXPORT" column. Each 32-bit word of the

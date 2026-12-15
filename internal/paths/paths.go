@@ -145,6 +145,15 @@ func FromEnv() (Paths, error) {
 			}
 		}
 	}
+	// The snapshot says which sequence the plan suggests and whether the keys
+	// belong together, so a live run reads it over TLS only. The test suite
+	// serves its own over plain http.
+	if !p.Sandbox && !strings.HasPrefix(p.FoundationBase, "https://") {
+		return p, ui.Die(
+			"FOUNDATION_DATA_BASE must be an https:// URL.",
+			"The validator snapshot read from it is shown in the plan and sets the",
+			"lower bound for the sequence, so it is never fetched over plain http.")
+	}
 	for _, k := range []string{"MONAD_HOME", "BACKUP_ROOT", "LOG_DIR", "FOUNDATION_DATA_BASE", "FOUNDATION_MAX_AGE", "MF_HEALTH_WAIT", "MF_SYNC_WAIT"} {
 		if v := os.Getenv(k); v != "" {
 			p.Overrides = append(p.Overrides, k+"="+v)
