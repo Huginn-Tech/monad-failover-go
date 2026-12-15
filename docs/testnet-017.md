@@ -1,6 +1,6 @@
 # Testnet run for Monad v0.17.0: A to B and back
 
-What `0.4.4-rc.1` still has to pass before it is released. Nothing here has
+What `0.4.4-rc.2` still has to pass before it is released. Nothing here has
 been run on a live network yet: the candidate is checked against the v0.17.0
 sources and against test doubles, not against a real validator.
 
@@ -128,7 +128,9 @@ applies: A returns as the target of a second migration.
 
 1. Make A a synced full node again with **its own** keys and `node_name`
    (new keys, soft or hard reset, sync). It must not start with the
-   validator keys.
+   validator keys. Then let it run for at least 15 minutes without a
+   restart before step 3: a node moved to the validator key minutes after
+   it started is not answered by its peers.
 2. Put the validator backups in a private directory on A, and install the
    same `monad-failover` binary.
 3. Repeat steps 3 to 7 with the roles swapped: dry run on A, stop B with

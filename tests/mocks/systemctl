@@ -37,6 +37,12 @@ case "${1:-}" in
         *) unit="$a" ;;
       esac
     done
+    # MOCK_ACTIVE_USEC is when the units last started, in microseconds since
+    # boot; unset, systemd's answer cannot be read and no uptime is known.
+    if [[ "$prop" == "ActiveEnterTimestampMonotonic" ]]; then
+      echo "${MOCK_ACTIVE_USEC:-}"
+      exit 0
+    fi
     if [[ "$prop" == "FragmentPath" ]]; then
       [[ " ${MOCK_MISSING_UNIT:-} " == *" $unit "* ]] && { echo; exit 0; }
       echo "${MOCK_UNIT_DIR:-/lib/systemd/system}/$unit.service"

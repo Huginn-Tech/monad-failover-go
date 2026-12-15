@@ -119,6 +119,16 @@ func (r *Run) showPlan() {
 	if r.opt.PublicIP != "" && r.opt.PublicIP != r.ip {
 		r.c.Warn("--public-ip " + r.opt.PublicIP + " is ignored: the name record was already signed for " + r.ip + ".")
 	}
+	// Only while this node still runs under its own key: after the stop the
+	// uptime says nothing about what peers remember.
+	if r.st.Get("cutover_started") != "1" {
+		if lines := freshStartLines(); lines != nil {
+			r.c.Warn(lines[0])
+			for _, l := range lines[1:] {
+				r.c.Println(l)
+			}
+		}
+	}
 	switch r.snapshotStatus {
 	case "not-listed":
 		r.c.Warn("The Foundation snapshot does not list these keys. Check that the backups belong to this validator.")
@@ -245,6 +255,7 @@ func (r *Run) cutover() error {
 		if err := r.stopServices(); err != nil {
 			return err
 		}
+		r.backupPeers()
 
 		resume := r.opt.Argv0 + " --resume"
 		if err := r.placeOne(r.d.SecpNew, r.p.SecpKey, "staged_secp_sha", "SECP key"); err != nil {
@@ -585,8 +596,24 @@ func (r *Run) postVerify() error {
 	haveStatus := monad.Have("monad-status")
 	var rpcCfg rpcsync.Config
 	limit := r.p.SyncWait
-	deadline := time.Now().Add(limit)
+	began := time.Now()
+	deadline := began.Add(limit)
 	var status string
+	peersChecked := false
+	// unanswered ends the wait early: a node no peer answers does not catch
+	// up by waiting, and the operator needs to know now.
+	unanswered := func() bool {
+		peersChecked = true
+		pings, silent := peersSilent()
+		if !silent {
+			return false
+		}
+		r.verifyPending = true
+		r.pendingWhy = r.peersSilentWhy(pings)
+		r.c.Warn("Peers are not answering this node.")
+		return true
+	}
+	lastNote := began
 	for {
 		timeout := 30 * time.Second
 		if limit > 0 && time.Until(deadline) < timeout {
@@ -637,6 +664,13 @@ func (r *Run) postVerify() error {
 		if limit <= 0 || !time.Now().Before(deadline) {
 			break
 		}
+		if !peersChecked && time.Since(began) >= peerCheckAfter && unanswered() {
+			return nil
+		}
+		if time.Since(lastNote) >= 15*time.Second {
+			lastNote = time.Now()
+			r.c.Printf("  Waiting for sync, %ds of %ds: %s\n", int(time.Since(began)/time.Second), int(limit/time.Second), status)
+		}
 		pause := 5 * time.Second
 		if remaining := time.Until(deadline); remaining < pause {
 			pause = remaining
@@ -644,6 +678,9 @@ func (r *Run) postVerify() error {
 		if pause > 0 {
 			r.sleep(pause)
 		}
+	}
+	if !peersChecked && unanswered() {
+		return nil
 	}
 	r.verifyPending = true
 	if status == "" {
