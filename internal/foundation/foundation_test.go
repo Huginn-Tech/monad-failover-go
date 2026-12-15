@@ -43,7 +43,9 @@ func TestLookupGuards(t *testing.T) {
 		{"no bls", testutil.Snapshot(testutil.SnapshotOpts{NoBLS: true}), nil, "testnet", secp, bls, 0, "snapshot entry has no BLS key to check against"},
 		{"no peer record is not zero", testutil.Snapshot(testutil.SnapshotOpts{NoPeer: true}), nil, "testnet", secp, bls, 0, "no name record published for this key yet"},
 		{"sequence too large", testutil.Snapshot(testutil.SnapshotOpts{Seq: "99999999999999999"}), nil, "testnet", secp, bls, 0, "sequence out of usable range"},
-		{"sequence above sane max", testutil.Snapshot(testutil.SnapshotOpts{Seq: "9007199254740992"}), nil, "testnet", secp, bls, 0, "sequence out of usable range"},
+		{"sequence above sane max", testutil.Snapshot(testutil.SnapshotOpts{Seq: "9007199254740992"}), nil, "testnet", secp, bls, 0, "snapshot sequence is implausibly large"},
+		{"sequence at sane max leaves nothing above it", testutil.Snapshot(testutil.SnapshotOpts{Seq: "9007199254740991"}), nil, "testnet", secp, bls, 0, "snapshot sequence is implausibly large"},
+		{"largest sequence with one above it", testutil.Snapshot(testutil.SnapshotOpts{Seq: "9007199254740990"}), nil, "testnet", secp, bls, 9007199254740990, ""},
 		{"unknown network", testutil.Snapshot(testutil.SnapshotOpts{}), nil, "devnet", secp, bls, 0, "unknown network 'devnet'"},
 		{"mainnet chain id", testutil.Snapshot(testutil.SnapshotOpts{Network: "mainnet"}), nil, "mainnet", secp, bls, 7, ""},
 	}
@@ -70,6 +72,39 @@ func TestLookupRealShape(t *testing.T) {
 	_, note = Lookup([]byte(body), nil, "mainnet", "02cc", "96dd", 86400*time.Second, time.Now())
 	if note != "no name record published for this key yet" {
 		t.Errorf("peer null: note=%q", note)
+	}
+}
+
+// A note quotes the document's network and chain id, and every caller
+// prints the note: neither an escape sequence nor an endless value gets
+// through, and the entry's name is treated the same way.
+func TestLookupOutputIsSafeToPrint(t *testing.T) {
+	now := time.Now()
+	doc := func(network, chain string) string {
+		return `{"network": ` + network + `, "chain_id": ` + chain + `, "published_at_ts": ` + itoa(now.Unix()) + `, "validators": []}`
+	}
+	for _, tc := range []struct{ name, body, want string }{
+		{"escape sequence in network", doc(`"\u001b[2Jx"`, `"10143"`), "snapshot is for '[2Jx', not testnet"},
+		{"nothing printable in network", doc(`"\u001b\u0007\u202e"`, `"10143"`), "snapshot is for 'unknown', not testnet"},
+		{"endless network", doc(`"`+strings.Repeat("A", 5000)+`"`, `"10143"`), "snapshot is for '" + strings.Repeat("A", 64) + "', not testnet"},
+		{"escape sequence in chain id", doc(`"testnet"`, `"\u001b]0;x\u0007999"`), "snapshot chain_id is ']0;x999', expected 10143"},
+		{"endless chain id", doc(`"testnet"`, strings.Repeat("9", 5000)), "snapshot chain_id is '" + strings.Repeat("9", 64) + "', expected 10143"},
+	} {
+		_, note := Lookup([]byte(tc.body), nil, "testnet", secp, bls, time.Hour, now)
+		if note != tc.want {
+			t.Errorf("%s: note=%q, want %q", tc.name, note, tc.want)
+		}
+		for _, r := range note {
+			if r < 0x20 || r == 0x7f {
+				t.Errorf("%s: control character %U in note %q", tc.name, r, note)
+			}
+		}
+	}
+
+	body := `{"network": "testnet", "chain_id": "10143", "published_at_ts": ` + itoa(now.Unix()) +
+		`, "validators": [{"name": "\u001b[31mEvil\u202e", "secp": "03aa", "bls": "96bb", "peer": {"record_seq_num": 4}}]}`
+	if res, note := Lookup([]byte(body), nil, "testnet", "03aa", "96bb", time.Hour, now); note != "" || res.Seq != 4 || res.Name != "[31mEvil" {
+		t.Errorf("name: %q seq=%d note=%q", res.Name, res.Seq, note)
 	}
 }
 

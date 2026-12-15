@@ -12,27 +12,53 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/s0urledd/monad-failover-go/internal/state"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
 )
 
-// Rename is the syscall used for the final step; tests swap it to simulate a
-// rename failing mid-cutover.
-var Rename = os.Rename
-
-// FileSHA returns the lowercase hex SHA-256 of path, "" when unreadable.
+// FileSHA returns the lowercase hex SHA-256 of the regular file at path, ""
+// when it is unreadable, a symlink, not a regular file or larger than a copy
+// may be. The check is made on the open descriptor: a name can change
+// between a look and the open.
 func FileSHA(path string) string {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || fi.Size() > maxCopy {
 		return ""
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	sum, err := sumCapped(f, path)
+	if err != nil {
+		return ""
+	}
+	return sum
+}
+
+// sumCapped hashes what r holds and fails beyond maxCopy bytes. The files
+// hashed here can belong to another account, which could leave an endless
+// one under the name: the limit that bounds a copy bounds the hash as well.
+func sumCapped(r io.Reader, name string) (string, error) {
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(r, maxCopy+1))
+	if err != nil {
+		return "", err
+	}
+	if n > maxCopy {
+		return "", fmt.Errorf("%s is larger than %d bytes", name, maxCopy)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// tempName is the name a file is written under before it is renamed to
+// name in the same directory.
+func tempName(name string) string {
+	var rnd [8]byte
+	_, _ = rand.Read(rnd[:])
+	return fmt.Sprintf("%s.mf-%d-%s", name, os.Getpid(), hex.EncodeToString(rnd[:]))
 }
 
 func isSymlink(path string) bool {
@@ -70,10 +96,18 @@ func VerifyStagedOrPlaced(staged, live, want, label string) error {
 		return nil
 	}
 	// Gone from staging: it must already be in place from an earlier attempt.
-	if isSymlink(live) {
+	// The live file sits in a directory another account owns, so it is read
+	// through a descriptor of that directory, not through its path.
+	d, err := OpenDir(filepath.Dir(live))
+	if err != nil {
+		return ui.Die("Cannot read "+live+" — refusing to continue.", err.Error())
+	}
+	defer d.Close()
+	sum, _, err := d.inspect(filepath.Base(live))
+	if errors.Is(err, syscall.ELOOP) {
 		return ui.Die(live + " is a symlink — refusing to continue.")
 	}
-	if !isRegular(live) || FileSHA(live) != want {
+	if err != nil || sum != want {
 		return ui.Die("Staging files are missing — refusing to stop services.",
 			label+" is neither staged nor already in place with the confirmed content.",
 			"Start a fresh run so the import and configure steps re-create them.")
@@ -85,7 +119,7 @@ func VerifyStagedOrPlaced(staged, live, want, label string) error {
 // changed; the caller adds the recovery instructions for its own stage.
 var ErrNotPlaced = errors.New("could not place file")
 
-// Verified copies a staged file into the live location.
+// Verified copies a staged file into the live directory d under name.
 //
 // Staging is on the root-owned state filesystem, which is not necessarily
 // the one holding the live config, and a rename across filesystems is a copy
@@ -98,94 +132,102 @@ var ErrNotPlaced = errors.New("could not place file")
 // be replaced with a symlink; with O_EXCL the open simply fails if anything
 // is already there. The live file is verified once more after the rename.
 //
+// O_EXCL guards the file name only. The directory itself could be moved
+// aside and its path left as a symlink, so every step here (create, check,
+// rename, re-check, fsync) goes through the descriptor in d and none through
+// a path.
+//
 // It returns (true, nil) when the file was already in place from an earlier
 // attempt, (false, nil) when it was placed now, ErrNotPlaced when nothing
 // changed, and a Fatal when the node must not be started.
-func Verified(staged, live, want, label, restoreFrom string) (already bool, err error) {
-	return VerifiedOwned(staged, live, want, label, restoreFrom, os.Geteuid(), os.Getegid())
+func Verified(staged string, d *Dir, name, want, label, restoreFrom string) (already bool, err error) {
+	return VerifiedOwned(staged, d, name, want, label, restoreFrom, os.Geteuid(), os.Getegid())
 }
 
-func VerifiedOwned(staged, live, want, label, restoreFrom string, uid, gid int) (already bool, err error) {
+func VerifiedOwned(staged string, d *Dir, name, want, label, restoreFrom string, uid, gid int) (already bool, err error) {
 	if _, statErr := os.Lstat(staged); statErr != nil {
-		if isSymlink(live) {
-			return false, ui.Die(live + " is a symlink — refusing to continue.")
+		// Checksum and metadata come from one open, so both describe the
+		// same file.
+		sum, st, err := d.inspect(name)
+		if errors.Is(err, syscall.ELOOP) {
+			return false, ui.Die(d.join(name) + " is a symlink — refusing to continue.")
 		}
-		if !isRegular(live) || FileSHA(live) != want {
+		if err != nil || sum != want {
 			return false, ui.Die(label + " is neither staged nor already in place with the confirmed content.")
 		}
-		if err := CheckMetadata(live, uid, gid); err != nil {
-			return false, err
+		if !ownedPrivate(st, uid, gid) {
+			return false, fmt.Errorf("%s has unexpected ownership or permissions; services remain stopped", d.join(name))
 		}
 		return true, nil
 	}
 
-	var rnd [8]byte
-	_, _ = rand.Read(rnd[:])
-	tmp := fmt.Sprintf("%s.mf-%d-%s", live, os.Getpid(), hex.EncodeToString(rnd[:]))
+	tmp := tempName(name)
 
 	src, err := os.Open(staged)
 	if err != nil {
 		return false, ErrNotPlaced
 	}
 	defer src.Close()
-	dst, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	dst, err := d.create(tmp)
 	if err != nil {
 		return false, ErrNotPlaced
 	}
 	if err := dst.Chown(uid, gid); err != nil {
 		dst.Close()
-		os.Remove(tmp)
+		d.remove(tmp)
 		return false, err
 	}
 	if err := dst.Chmod(0600); err != nil {
 		dst.Close()
-		os.Remove(tmp)
+		d.remove(tmp)
 		return false, err
 	}
 	if _, err := io.Copy(dst, src); err != nil {
 		dst.Close()
-		os.Remove(tmp)
+		d.remove(tmp)
 		return false, ErrNotPlaced
 	}
 	if err := dst.Sync(); err != nil {
 		dst.Close()
-		os.Remove(tmp)
+		d.remove(tmp)
 		return false, ErrNotPlaced
 	}
 	if err := dst.Close(); err != nil {
-		os.Remove(tmp)
+		d.remove(tmp)
 		return false, ErrNotPlaced
 	}
-	if FileSHA(tmp) != want {
-		os.Remove(tmp)
+	if d.SHA(tmp) != want {
+		d.remove(tmp)
 		return false, ui.Die(label+" did not copy intact — refusing to place it.",
 			"Nothing has been swapped. Start a fresh run.")
 	}
-	if err := Rename(tmp, live); err != nil {
-		os.Remove(tmp)
+	if err := d.rename(tmp, name); err != nil {
+		d.remove(tmp)
 		return false, ErrNotPlaced
 	}
-	if FileSHA(live) != want {
+	if d.SHA(name) != want {
 		return false, ui.Die(label+" does not match its confirmed checksum after placement.",
 			"Do NOT start the services. Restore this node from "+restoreFrom+".")
 	}
-	if err := SyncDir(filepath.Dir(live)); err != nil {
+	if err := d.sync(); err != nil {
 		return false, err
 	}
 	_ = os.Remove(staged)
 	return false, nil
 }
 
-// CheckLive verifies one live file still matches what the cutover placed.
-func CheckLive(path, want, label, restoreFrom string) error {
+// CheckLive verifies one file in the live directory still matches what the
+// cutover placed.
+func CheckLive(d *Dir, name, want, label, restoreFrom string) error {
 	if !state.Sha64(want) {
 		return ui.Die("No recorded checksum for "+label+"; refusing to start the services.",
 			"Restore this node from "+restoreFrom+" and start a fresh run.")
 	}
-	if isSymlink(path) {
-		return ui.Die(path + " is a symlink; refusing to start the services.")
+	sum, _, err := d.inspect(name)
+	if errors.Is(err, syscall.ELOOP) {
+		return ui.Die(d.join(name) + " is a symlink; refusing to start the services.")
 	}
-	if !isRegular(path) || FileSHA(path) != want {
+	if err != nil || sum != want {
 		return ui.Die(label+" no longer matches what the cutover placed.",
 			"Refusing to start the services with an identity that changed since.",
 			"Restore this node from "+restoreFrom+" and start a fresh run.")
@@ -193,31 +235,62 @@ func CheckLive(path, want, label, restoreFrom string) error {
 	return nil
 }
 
+// maxCopy bounds a copy out of a directory another account owns. A real
+// node.toml, keystore or peers.toml is a few kilobytes.
+const maxCopy = 16 << 20
+
 // CopyPreserve copies src to dst keeping mode and timestamps, and ownership
-// when the process may set it (as root). Used for the identity backup.
+// when the process may set it (as root). Used for the identity backup. The
+// source may sit in a directory another account owns: it is opened once,
+// without following a symlink or waiting on a FIFO, and everything known
+// about it is read from that descriptor.
 func CopyPreserve(src, dst string) error {
-	fi, err := os.Stat(src)
-	if err != nil {
-		return err
-	}
-	in, err := os.Open(src)
+	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	return copyOut(in, dst, true)
+}
+
+// copyOut writes the open file in to dst through a temporary file beside
+// dst. With keep the copy takes the source's mode, timestamps and owner;
+// without, it stays a file of this process at mode 0600.
+func copyOut(in *os.File, dst string, keep bool) error {
+	fi, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", in.Name())
+	}
+	if fi.Size() > maxCopy {
+		return fmt.Errorf("%s is larger than %d bytes", in.Name(), maxCopy)
+	}
+	mode := fs.FileMode(0o600)
+	if keep {
+		mode = fi.Mode().Perm()
+	}
 	out, err := os.CreateTemp(filepath.Dir(dst), ".identity-copy-*")
 	if err != nil {
 		return err
 	}
 	tmp := out.Name()
 	defer os.Remove(tmp)
-	if err := out.Chmod(fi.Mode().Perm()); err != nil {
+	if err := out.Chmod(mode); err != nil {
 		out.Close()
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	// The size above is a first look; the reader holds a file that grows
+	// during the copy to the same limit.
+	n, err := io.Copy(out, io.LimitReader(in, maxCopy+1))
+	if err != nil {
 		out.Close()
 		return err
+	}
+	if n > maxCopy {
+		out.Close()
+		return fmt.Errorf("%s is larger than %d bytes", in.Name(), maxCopy)
 	}
 	if err := out.Sync(); err != nil {
 		out.Close()
@@ -232,7 +305,10 @@ func CopyPreserve(src, dst string) error {
 	if err := SyncDir(filepath.Dir(dst)); err != nil {
 		return err
 	}
-	_ = os.Chmod(dst, fi.Mode().Perm())
+	if !keep {
+		return nil
+	}
+	_ = os.Chmod(dst, mode)
 	_ = os.Chtimes(dst, fi.ModTime(), fi.ModTime())
 	if st, ok := fi.Sys().(*syscallStat); ok {
 		_ = os.Chown(dst, int(st.Uid), int(st.Gid))

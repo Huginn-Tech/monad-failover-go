@@ -11,11 +11,21 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
+      # The token stays out of the checkout: only the publish step gets it.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          go-version: '1.24.7'
+          persist-credentials: false
+          fetch-depth: 0
+
+      # A tag on a commit that never reached main is not a release.
+      - name: Tag is on main
+        run: |
+          git fetch --no-tags --quiet origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26.12'
           cache: false
 
       - name: Tag matches the version in the code
@@ -54,7 +64,8 @@ jobs:
 
       # Works for a tag pushed with git and for a release drafted in the
       # GitHub UI (which creates the tag first): the release is created if
-      # missing, otherwise its assets are replaced.
+      # missing. Published files are never replaced: a tag that already has
+      # them fails here.
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -63,7 +74,7 @@ jobs:
           # Suffixed tags (v0.4.4-rc.1) are candidates.
           case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" monad-failover checksums.txt --clobber
+            gh release upload "$GITHUB_REF_NAME" monad-failover checksums.txt
             gh release edit "$GITHUB_REF_NAME" --notes-file notes.md $pre
           else
             gh release create "$GITHUB_REF_NAME" monad-failover checksums.txt \

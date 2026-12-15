@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/s0urledd/monad-failover-go/internal/safefile"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
 )
 
@@ -144,9 +145,10 @@ func literal(value string) (string, error) {
 	return strings.TrimSpace(v), nil
 }
 
-// ReadValue requires exactly one field in its own table.
+// ReadValue requires exactly one field in its own table. It is also used on
+// the live node.toml, which the monad account owns: see safefile.
 func ReadValue(file, key, section string) (string, error) {
-	data, err := os.ReadFile(file)
+	data, err := safefile.Read(file)
 	if err != nil {
 		return "", err
 	}
@@ -188,7 +190,7 @@ func TomlGet(file, key string) string {
 		v, _ := ReadValue(file, key, "")
 		return v
 	}
-	data, err := os.ReadFile(file)
+	data, err := safefile.Read(file)
 	if err != nil {
 		return ""
 	}
@@ -250,7 +252,7 @@ func SanitizePlaceholders(file string) error {
 // MissingConfigFlags lists which of the three migration flags are not set to
 // true at the start of a line, in the order the docs name them.
 func MissingConfigFlags(file string) []string {
-	data, _ := os.ReadFile(file)
+	data, _ := safefile.Read(file)
 	text := string(data)
 	var missing []string
 	for _, k := range []string{"enable_publisher", "enable_client", "expand_to_group"} {

@@ -6,10 +6,12 @@ package uptime
 import (
 	"encoding/json"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/s0urledd/monad-failover-go/internal/netinfo"
+	"github.com/s0urledd/monad-failover-go/internal/ui"
 )
 
 // Report is the subset of the response the tool shows. Empty strings mean
@@ -89,12 +91,27 @@ func Parse(body []byte) (Report, bool) {
 		}
 		return s
 	}
+	// Every field is shown to the operator as it is. Text is made printable
+	// and short; a figure that does not look like one is dropped.
+	number := func(k string, re *regexp.Regexp) string {
+		if v := get(k); re.MatchString(v) {
+			return v
+		}
+		return ""
+	}
 	return Report{
-		Name:          get("validator_name"),
-		Status:        get("status"),
-		UptimePercent: get("uptime_percent"),
-		Finalized:     get("finalized_count"),
-		Timeout:       get("timeout_count"),
-		LastRound:     get("last_round"),
+		Name:          ui.Printable(get("validator_name")),
+		Status:        ui.PrintableN(get("status"), 32),
+		UptimePercent: number("uptime_percent", percentRe),
+		Finalized:     number("finalized_count", countRe),
+		Timeout:       number("timeout_count", countRe),
+		LastRound:     number("last_round", countRe),
 	}, true
 }
+
+// What a figure in the response may look like: a count is digits, the
+// percentage digits with at most one decimal point.
+var (
+	countRe   = regexp.MustCompile(`^[0-9]{1,20}$`)
+	percentRe = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,17})?$`)
+)

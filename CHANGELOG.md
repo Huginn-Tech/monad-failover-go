@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.4.5 — 2026-12-15
+
+Security hardening of 0.4.4, for the same Monad versions: no new features,
+and the cutover procedure is unchanged.
+
+Placement
+- Once the services are stopped, the config directory is opened once, from
+  `/` down, following no symbolic link. Every write, rename and check of
+  `id-secp`, `id-bls` and `node.toml` goes through that descriptor.
+- Before the services are unmasked the path is walked again and must lead
+  to the same directory. If it does not, the run stops and starts nothing.
+- Copies and checksums of files in the config directory open the file once,
+  follow no symbolic link, need a regular file and stop at 16 MiB. `.env`
+  and `node.toml` are read the same way, up to 1 MiB.
+- The saved `peers.toml` is root-owned, mode `0600`.
+
+Secrets
+- The password read from `.env` must open this node's own `id-secp` and
+  `id-bls`, in the dry run and before anything is staged.
+- `.env` must be a regular file. More than one `KEYSTORE_PASSWORD` line, an
+  indented or `export` line, or a space or tab after the value is refused.
+- A warning when the key backups you supply, or their directory, belong to
+  another account or are open to group or others.
+- Each exported backup is read back before it is kept: it must hold a valid
+  IKM and the public key in the plan. Otherwise it is discarded and
+  `--resume` retries.
+- Manual IKM entry needs a terminal. Terminal input not yet read is
+  discarded when echo is restored.
+- As root, `monad-keystore` and `monad-sign-name-record`, their directories
+  up to `/` and every `PATH` entry in front of them must be root-owned and
+  not writable by group or others.
+
+What the run shows and trusts
+- Text from the snapshot, the uptime API, RPC errors, `node.toml` and the
+  signer is reduced to printable characters and capped before it is shown.
+- All three IP services are asked and the answers must agree. An answer
+  that is not a public address is ignored.
+- An implausibly large sequence in the snapshot is treated as unusable, not
+  suggested.
+- `FOUNDATION_DATA_BASE` must be an `https://` URL.
+- Hardening that did not apply and environment overrides are printed again
+  after the screen is cleared, so they are in the run log.
+
+Other
+- A failed `systemctl enable` is a warning with the command to run. It was
+  not reported before.
+- The dry run checks the config path and the password, and reports a socket
+  table it could not read in full.
+- Built with Go 1.26.12.
+- Release workflow: actions pinned to commit ids, a tag must be on `main`,
+  published files are never replaced.
+- docs/recovery.md: the restore steps write as the `monad` user.
+
+Changes an operator may notice
+- A config path with a symbolic link in it, or a `.env` that is one, is
+  refused. If the link is `/home/monad` or above it, set `MONAD_HOME` to the
+  real path.
+- The directories of the Monad key tools, and the entries in front of them
+  in root's `PATH`, must be root-owned and not writable by group or others.
+  A Debian-style `/usr/local` owned `root:staff` and group-writable is
+  refused; the message names the directory.
+- The dry run opens this node's keystores once, with the password on the
+  `monad-keystore` command line as in a live run.
+- When the IP services disagree, the run asks for the address.
+
 ## 0.4.4 — 2026-12-15
 
 For Monad 0.16.7 and 0.17.0. Everything listed under 0.4.4-rc.1 and

@@ -4,9 +4,11 @@ package record
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
+
+	"github.com/s0urledd/monad-failover-go/internal/safefile"
+	"github.com/s0urledd/monad-failover-go/internal/ui"
 )
 
 // Layout is how node.toml states the node's own endpoint, which decides
@@ -35,20 +37,25 @@ const supported = `Supported: self_address = "IP:8000", or self_address = "IP" w
 
 // Inspect accepts the flat Monad templates only. Never silently carry an
 // optional endpoint into a record that was signed without it. Every refusal
-// names the file and what is supported.
+// names the file and what is supported; a value it quotes from the file is
+// made printable first, since the refusal is shown before anything else
+// has checked the config.
 func Inspect(path string) (Layout, error) {
-	l, err := inspect(path)
+	// The live node.toml belongs to the monad account: no symlink is
+	// followed to it and no more than a small regular file is read. A file
+	// that cannot be read is not a layout question, and is said as such.
+	b, err := safefile.Read(path)
+	if err != nil {
+		return Layout{}, fmt.Errorf("node.toml cannot be read: %w", err)
+	}
+	l, err := inspect(b)
 	if err != nil {
 		return Layout{}, fmt.Errorf("%s [peer_discovery]: %s. %s", path, err, supported)
 	}
 	return l, nil
 }
 
-func inspect(path string) (Layout, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return Layout{}, err
-	}
+func inspect(b []byte) (Layout, error) {
 	peer, seen := false, false
 	fields := map[string]string{}
 	for _, raw := range strings.Split(string(b), "\n") {
@@ -69,10 +76,10 @@ func inspect(path string) (Layout, error) {
 			continue
 		}
 		if _, ok := fields[k]; ok {
-			return Layout{}, fmt.Errorf("%s appears more than once", k)
+			return Layout{}, fmt.Errorf("%s appears more than once", ui.Printable(k))
 		}
 		if !strings.HasPrefix(line, k) {
-			return Layout{}, fmt.Errorf("quoted key %s is not supported", k)
+			return Layout{}, fmt.Errorf("quoted key %s is not supported", ui.Printable(k))
 		}
 		fields[k] = strings.TrimSpace(strings.SplitN(line, "=", 2)[1])
 	}
@@ -88,7 +95,7 @@ func inspect(path string) (Layout, error) {
 		}
 	}
 	if auth, ok := fields["self_auth_port"]; ok && auth != "8001" {
-		return Layout{}, fmt.Errorf("self_auth_port is %s, expected 8001", auth)
+		return Layout{}, fmt.Errorf("self_auth_port is %s, expected 8001", ui.Printable(auth))
 	}
 	tcp, split := fields["self_tcp_port"]
 	udp, legacy := fields["self_udp_port"]
@@ -96,9 +103,9 @@ func inspect(path string) (Layout, error) {
 	if split {
 		switch {
 		case tcp != "8000":
-			return Layout{}, fmt.Errorf("self_tcp_port is %s, expected 8000", tcp)
+			return Layout{}, fmt.Errorf("self_tcp_port is %s, expected 8000", ui.Printable(tcp))
 		case legacy && udp != "8000":
-			return Layout{}, fmt.Errorf("self_udp_port is %s, expected 8000", udp)
+			return Layout{}, fmt.Errorf("self_udp_port is %s, expected 8000", ui.Printable(udp))
 		case strings.Contains(addr, ":"):
 			return Layout{}, fmt.Errorf("self_address carries a port while self_tcp_port is also set")
 		}
@@ -108,7 +115,7 @@ func inspect(path string) (Layout, error) {
 		return Layout{}, fmt.Errorf("self_udp_port is set without self_tcp_port")
 	}
 	if _, port, ok := strings.Cut(addr, ":"); ok && port != "8000" && port != "<PORT>" {
-		return Layout{}, fmt.Errorf("self_address port is %s, expected 8000", port)
+		return Layout{}, fmt.Errorf("self_address port is %s, expected 8000", ui.Printable(port))
 	}
 	return Layout{LegacyUDP: true}, nil
 }

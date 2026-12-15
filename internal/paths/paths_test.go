@@ -115,3 +115,26 @@ func TestBadDurationsAreRefused(t *testing.T) {
 		}
 	}
 }
+
+// The snapshot location may be moved, but a live run reads it over TLS
+// only. The sandbox serves its own over plain http.
+func TestFoundationBaseMustBeHTTPS(t *testing.T) {
+	for _, v := range []string{"http://mirror.example/validator-data", "mirror.example/validator-data", "file:///tmp/snapshots", "HTTP://mirror.example"} {
+		clearEnv(t)
+		t.Setenv("FOUNDATION_DATA_BASE", v)
+		_, err := FromEnv()
+		var f *ui.Fatal
+		if !errors.As(err, &f) || f.Msg != "FOUNDATION_DATA_BASE must be an https:// URL." {
+			t.Errorf("%s: got %v", v, err)
+		}
+	}
+	if os.Geteuid() == 0 {
+		return // the sandbox is unprivileged by definition
+	}
+	clearEnv(t)
+	t.Setenv("MF_ALLOW_NONROOT", "1")
+	t.Setenv("FOUNDATION_DATA_BASE", "http://127.0.0.1:1")
+	if p, err := FromEnv(); err != nil || p.FoundationBase != "http://127.0.0.1:1" {
+		t.Errorf("sandbox: %q %v", p.FoundationBase, err)
+	}
+}

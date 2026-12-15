@@ -1,6 +1,7 @@
 package promote
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"github.com/s0urledd/monad-failover-go/internal/monad"
 	"github.com/s0urledd/monad-failover-go/internal/netinfo"
 	"github.com/s0urledd/monad-failover-go/internal/nodeconf"
+	"github.com/s0urledd/monad-failover-go/internal/paths"
 	"github.com/s0urledd/monad-failover-go/internal/place"
 	"github.com/s0urledd/monad-failover-go/internal/record"
 	"github.com/s0urledd/monad-failover-go/internal/rpcports"
@@ -89,7 +91,7 @@ func (r *Run) showPlan() {
 	row := func(k, v string) { r.c.Printf("│  %-12s %s\n", k, v) }
 	r.c.Blank()
 	r.c.Println("┌─ PLAN ─────────────────────────────────────────────────────")
-	row("hostname", host)
+	row("hostname", ui.Printable(host))
 	row("network", r.network)
 	if r.syncSkipped {
 		row("sync", "not verified, confirmed by operator")
@@ -245,6 +247,9 @@ func (r *Run) cutover() error {
 			if err := r.observeRPC(); err != nil {
 				return err
 			}
+			if err := r.checkConfigDir(); err != nil {
+				return err
+			}
 			// The marker below is written through to disk. The staged files
 			// must be too, or a power loss after it leaves a begun cutover
 			// pointing at files that come back empty.
@@ -261,10 +266,25 @@ func (r *Run) cutover() error {
 		if err := r.stopServices(); err != nil {
 			return err
 		}
-		r.backupPeers()
+	} else {
+		r.c.OK("Files were already swapped by an earlier attempt; bringing services up")
+	}
+
+	// The config directory belongs to the monad account, which could move it
+	// aside and leave a symlink at its path while the services are down. From
+	// here until the start the run reaches it through this descriptor only,
+	// never through its path.
+	cfg, err := r.openConfigDir(restartOnly)
+	if err != nil {
+		return err
+	}
+	defer cfg.Close()
+
+	if !restartOnly {
+		r.backupPeers(cfg)
 
 		resume := r.opt.Argv0 + " --resume"
-		if err := r.placeOne(r.d.SecpNew, r.p.SecpKey, "staged_secp_sha", "SECP key"); err != nil {
+		if err := r.placeOne(cfg, r.d.SecpNew, r.p.SecpKey, "staged_secp_sha", "SECP key"); err != nil {
 			if errors.Is(err, place.ErrNotPlaced) {
 				return ui.Die("Could not place the SECP key. Services are stopped; nothing has changed.",
 					"Fix the cause, then continue with: "+resume)
@@ -272,7 +292,7 @@ func (r *Run) cutover() error {
 			return err
 		}
 		pauseAfterSecp(r)
-		if err := r.placeOne(r.d.BlsNew, r.p.BlsKey, "staged_bls_sha", "BLS key"); err != nil {
+		if err := r.placeOne(cfg, r.d.BlsNew, r.p.BlsKey, "staged_bls_sha", "BLS key"); err != nil {
 			if errors.Is(err, place.ErrNotPlaced) {
 				return ui.Die("CRITICAL: the SECP key was placed but the BLS key was not.",
 					"This node now has a mismatched identity. Do NOT start the services.",
@@ -282,7 +302,7 @@ func (r *Run) cutover() error {
 			}
 			return err
 		}
-		if err := r.placeOne(r.d.TomlNew, r.p.NodeToml, "staged_toml_sha", "node.toml"); err != nil {
+		if err := r.placeOne(cfg, r.d.TomlNew, r.p.NodeToml, "staged_toml_sha", "node.toml"); err != nil {
 			if errors.Is(err, place.ErrNotPlaced) {
 				return ui.Die("CRITICAL: the keys were placed but node.toml was not.",
 					"Do NOT start the services with this key/config mismatch.",
@@ -299,18 +319,21 @@ func (r *Run) cutover() error {
 		if err := r.st.Set("swap_done", "1"); err != nil {
 			return err
 		}
-	} else {
-		r.c.OK("Files were already swapped by an earlier attempt; bringing services up")
 	}
 
 	// ── 7b: unmask and start (resumable on its own) ──
-	if err := r.verifyLiveIdentity(); err != nil {
+	if err := r.verifyLiveIdentity(cfg); err != nil {
 		return err
 	}
 	if restartOnly {
 		if err := r.checkPassword(); err != nil {
 			return err
 		}
+	}
+	// The node opens its files by path. If the path no longer leads to the
+	// directory that was written and verified, it would start from elsewhere.
+	if !cfg.StillAt() {
+		return r.configDirReplaced(restartOnly)
 	}
 	if err := r.unmaskServices(); err != nil {
 		return err
@@ -326,8 +349,11 @@ func (r *Run) cutover() error {
 				required = append(required, u)
 			}
 		}
+		// A failed enable does not stop the start: only the boot link is in
+		// doubt, and the operator is told once the units are up.
+		var enableErr error
 		if len(required) > 0 {
-			systemd.Enable(required...)
+			enableErr = systemd.Enable(required...)
 		}
 		if err := systemd.Start(r.c.Out, r.c.Err, svcs...); err != nil {
 			return ui.Die("The validator keys are in place, but the services failed to start.",
@@ -337,6 +363,9 @@ func (r *Run) cutover() error {
 				"Then finish up:  "+r.opt.Argv0+" --resume")
 		}
 		r.c.OK("Services started")
+		if enableErr != nil {
+			r.c.Warn("Could not enable " + unitList(required) + ": started now, but they may not start at boot. Run: systemctl enable " + unitList(required))
+		}
 	}
 
 	// Only now is step 7 complete: files placed AND services up.
@@ -350,6 +379,21 @@ func (r *Run) stagedCheck(staged, live, key, label string) error {
 	err := place.VerifyStagedOrPlaced(staged, live, r.st.Get(key), label)
 	if err == nil || r.st.Get("cutover_started") != "1" {
 		return err
+	}
+	// Gone from staging, so the file in place decides, and that one is read
+	// through the config directory. If the directory cannot be opened, the
+	// path is what has to be repaired: the placed files may be intact behind
+	// it, and a rollback is not the way forward.
+	if _, statErr := os.Lstat(staged); statErr != nil {
+		dir := filepath.Dir(live)
+		d, openErr := place.OpenDir(dir)
+		if openErr != nil {
+			return ui.Die("Cannot open the config directory "+dir+" safely: "+openErr.Error()+".",
+				"This cutover had already begun: the services are stopped and masked and must stay so.",
+				"The run follows no symbolic link on the way there. Make every part of that path a",
+				"real directory again (docs/recovery.md), then continue with: "+r.opt.Argv0+" --resume")
+		}
+		_ = d.Close()
 	}
 	return ui.Die(label+" is neither intact in staging nor in place with the confirmed content.",
 		"This cutover had already begun: files on the live node may have been replaced.",
@@ -384,12 +428,79 @@ func (r *Run) persistStaged() error {
 	return nil
 }
 
-func (r *Run) placeOne(staged, live, key, label string) error {
+// configDirFinding is the refusal for a config path the cutover could not
+// open: it follows no symlink on the way there. nil when it can. The live
+// run and the dry run share it. MONAD_HOME can only name another path to
+// the home directory; what lies below it has no setting of its own.
+func configDirFinding(p paths.Paths) []string {
+	d, err := place.OpenDir(p.ConfigDir)
+	if err == nil {
+		_ = d.Close()
+		return nil
+	}
+	headline := "Cannot use the config directory " + p.ConfigDir + ": " + err.Error() + "."
+	if errors.Is(err, os.ErrNotExist) {
+		// Not there at all: nothing about links to explain.
+		return []string{headline}
+	}
+	return []string{
+		headline,
+		"The cutover writes there as root and follows no symbolic link on the way, so the",
+		"path must contain none. If the link is " + p.MonadHome + " or above it, set MONAD_HOME",
+		"to the real path (readlink -f shows it). If it is below, replace the link with the",
+		"real directory.",
+	}
+}
+
+// checkConfigDir refuses such a path while nothing has changed.
+func (r *Run) checkConfigDir() error {
+	f := configDirFinding(r.p)
+	if f == nil {
+		return nil
+	}
+	return ui.Die(f[0], append(f[1:], "Nothing has been changed. Fix the path, then run "+r.opt.Argv0+" again.")...)
+}
+
+// openConfigDir opens the config directory for the swap and the checks
+// before the start. A failure here comes after the stop, so it says what
+// state the node is left in.
+func (r *Run) openConfigDir(swapped bool) (*place.Dir, error) {
+	d, err := place.OpenDir(r.p.ConfigDir)
+	if err == nil {
+		return d, nil
+	}
+	left := "The services are stopped and masked; this attempt has placed no file."
+	if swapped {
+		left = "The keys and config were placed by an earlier attempt; nothing was unmasked or started now."
+	}
+	return nil, ui.Die("Cannot open the config directory "+r.p.ConfigDir+": "+err.Error()+".",
+		left,
+		"The run follows no symbolic link on the way there. Do NOT start the services.",
+		"Inspect the directory and see docs/recovery.md, then continue with: "+r.opt.Argv0+" --resume")
+}
+
+// configDirReplaced is the refusal when the config path stopped leading to
+// the directory the run wrote to and verified.
+func (r *Run) configDirReplaced(swapped bool) error {
+	msg := "The config directory " + r.p.ConfigDir + " was replaced while the services were stopped."
+	left := "The services stay stopped and masked. Do NOT start them."
+	if swapped {
+		msg = "The config directory " + r.p.ConfigDir + " was replaced while this run was verifying it."
+		left = "Nothing was unmasked or started by this run. Do NOT start the services."
+	}
+	return ui.Die(msg,
+		"The validator files are in the directory that was there before. The path",
+		"now leads somewhere else, and the node would start from there.",
+		left,
+		"Inspect the directory and see docs/recovery.md, then continue with: "+r.opt.Argv0+" --resume")
+}
+
+func (r *Run) placeOne(cfg *place.Dir, staged, live, key, label string) error {
 	uid, gid, err := r.placementOwner()
 	if err != nil {
 		return err
 	}
-	already, err := place.VerifiedOwned(staged, live, r.st.Get(key), label, r.restoreFrom(), uid, gid)
+	already, err := place.VerifiedOwned(staged, cfg, filepath.Base(live), r.st.Get(key), label, r.restoreFrom(), uid, gid)
 	if err != nil {
 		return err
 	}
@@ -511,15 +622,15 @@ func (r *Run) unmaskServices() error {
 // verifyLiveIdentity: the swap may have happened in an earlier run, possibly
 // long ago. Nothing is started until all three live files still match what
 // was placed.
-func (r *Run) verifyLiveIdentity() error {
+func (r *Run) verifyLiveIdentity(cfg *place.Dir) error {
 	r.c.Step("VERIFY PLACED IDENTITY")
-	if err := place.CheckLive(r.p.SecpKey, r.st.Get("staged_secp_sha"), "the SECP key", r.restoreFrom()); err != nil {
+	if err := place.CheckLive(cfg, filepath.Base(r.p.SecpKey), r.st.Get("staged_secp_sha"), "the SECP key", r.restoreFrom()); err != nil {
 		return err
 	}
-	if err := place.CheckLive(r.p.BlsKey, r.st.Get("staged_bls_sha"), "the BLS key", r.restoreFrom()); err != nil {
+	if err := place.CheckLive(cfg, filepath.Base(r.p.BlsKey), r.st.Get("staged_bls_sha"), "the BLS key", r.restoreFrom()); err != nil {
 		return err
 	}
-	if err := place.CheckLive(r.p.NodeToml, r.st.Get("staged_toml_sha"), "node.toml", r.restoreFrom()); err != nil {
+	if err := place.CheckLive(cfg, filepath.Base(r.p.NodeToml), r.st.Get("staged_toml_sha"), "node.toml", r.restoreFrom()); err != nil {
 		return err
 	}
 	uid, gid, err := r.placementOwner()
@@ -527,7 +638,7 @@ func (r *Run) verifyLiveIdentity() error {
 		return err
 	}
 	for _, p := range []string{r.p.SecpKey, r.p.BlsKey, r.p.NodeToml} {
-		if err := place.CheckMetadata(p, uid, gid); err != nil {
+		if err := cfg.CheckMetadata(filepath.Base(p), uid, gid); err != nil {
 			return err
 		}
 	}
@@ -538,17 +649,27 @@ func (r *Run) verifyLiveIdentity() error {
 // Recheck keys on every verification retry, even after export. The operator
 // may have edited node.toml since starting the validator.
 func (r *Run) checkMigratedKeys() error {
-	for _, k := range []struct{ path, want, label string }{
+	keys := []struct{ path, want, label string }{
 		{r.p.SecpKey, r.st.Get("staged_secp_sha"), "The SECP key"},
 		{r.p.BlsKey, r.st.Get("staged_bls_sha"), "The BLS key"},
-	} {
-		fi, err := os.Lstat(k.path)
-		if err != nil || !fi.Mode().IsRegular() || !state.Sha64(k.want) || place.FileSHA(k.path) != k.want {
-			return ui.Die(k.label+" at "+k.path+" is not the file this migration placed; no backup of it is exported.",
-				"The validator services are running on this host. Do not restore the full-node",
-				"backup and do not start the old validator.",
-				"Compare the key's public key with the plan in the run log under "+r.p.LogDir+",",
-				"put the migrated key back if it was replaced, then run: "+r.opt.Argv0+" --resume")
+	}
+	refuse := func(label, path string) error {
+		return ui.Die(label+" at "+path+" is not the file this migration placed; no backup of it is exported.",
+			"The validator services are running on this host. Do not restore the full-node",
+			"backup and do not start the old validator.",
+			"Compare the key's public key with the plan in the run log under "+r.p.LogDir+",",
+			"put the migrated key back if it was replaced, then run: "+r.opt.Argv0+" --resume")
+	}
+	// Read through the directory descriptor: a symlink on the way to a key,
+	// or at the key itself, is not the file this migration placed.
+	cfg, err := place.OpenDir(r.p.ConfigDir)
+	if err != nil {
+		return refuse(keys[0].label, keys[0].path)
+	}
+	defer cfg.Close()
+	for _, k := range keys {
+		if !state.Sha64(k.want) || cfg.SHA(filepath.Base(k.path)) != k.want {
+			return refuse(k.label, k.path)
 		}
 	}
 	return nil
@@ -584,6 +705,13 @@ func (r *Run) verify() error {
 	// A pending sync retries verification, not an already completed export.
 	if r.st.Get("backups_exported") != "1" {
 		if err := r.refreshKeyBackups(); err != nil {
+			if errors.Is(err, monad.ErrBackupNotVerified) {
+				return ui.Die("The export did not produce a backup of the migrated key.",
+					"The validator services are running on this host; nothing about them was changed.",
+					"What monad-keystore wrote was discarded. Until the export completes, do not rely on",
+					"secp-backup / bls-backup in "+r.p.BackupRoot+"; previous copies are preserved there as *.bak.",
+					"Check monad-keystore, then retry with: "+r.opt.Argv0+" --resume")
+			}
 			return ui.Die("Key backup export failed after cutover.",
 				"Check sync and participation independently. Previous backup",
 				"copies are preserved as *.bak in "+r.p.BackupRoot+".",
@@ -791,6 +919,15 @@ func (r *Run) refreshKeyBackups() error {
 		return err
 	}
 	_ = os.Chmod(r.p.BackupRoot, 0o700)
+	// A run killed during an export leaves its temporary file behind, and
+	// that file holds the IKM in plaintext under a name nobody looks for.
+	if entries, err := os.ReadDir(r.p.BackupRoot); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasPrefix(e.Name(), ".key-backup-") {
+				_ = os.Remove(filepath.Join(r.p.BackupRoot, e.Name()))
+			}
+		}
+	}
 	ts := r.now().Format("20060102150405")
 	se := filepath.Join(r.p.BackupRoot, "secp-backup")
 	bl := filepath.Join(r.p.BackupRoot, "bls-backup")
@@ -813,9 +950,11 @@ func (r *Run) refreshKeyBackups() error {
 			return err
 		}
 	}
-	err := r.tools.ExportBackup(r.p.SecpKey, "secp", se)
+	// Each export is read back against the key the plan confirmed before it
+	// takes its final name.
+	err := r.tools.ExportBackup(r.p.SecpKey, "secp", se, r.secpPub)
 	if err == nil {
-		err = r.tools.ExportBackup(r.p.BlsKey, "bls", bl)
+		err = r.tools.ExportBackup(r.p.BlsKey, "bls", bl, r.blsPub)
 	}
 	if err != nil {
 		r.c.Warn("Could not re-export key backups.")
@@ -841,9 +980,11 @@ func (r *Run) refreshPubkeyList() {
 			fail(err.Error())
 			return
 		}
-		for _, l := range strings.Split(string(data), "\n") {
-			if strings.Contains(strings.ToLower(l), "public key") {
-				lines = append(lines, f+":"+strings.TrimRight(l, "\r"))
+		// The file also holds the secret. It stays in this one buffer, which
+		// is zeroed below; only a public-key line is ever made a string.
+		for _, l := range bytes.Split(data, []byte("\n")) {
+			if monad.ContainsFold(l, []byte("public key")) {
+				lines = append(lines, f+":"+string(bytes.TrimRight(l, "\r")))
 			}
 		}
 		ui.Zero(data)
@@ -857,39 +998,17 @@ func (r *Run) refreshPubkeyList() {
 		fail(err.Error())
 		return
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(r.p.PubkeyList), ".pubkey-secp-bls.*")
+	// The home directory belongs to the monad account. The listing is written
+	// through a descriptor of it, as the config files are, and never by path.
+	// The rename replaces whatever has the name, a symlink included, without
+	// following it.
+	home, err := place.OpenDir(filepath.Dir(r.p.PubkeyList))
 	if err != nil {
 		fail(err.Error())
 		return
 	}
-	name := tmp.Name()
-	if _, err := tmp.WriteString(strings.Join(lines, "\n") + "\n"); err != nil {
-		tmp.Close()
-		os.Remove(name)
-		fail(err.Error())
-		return
-	}
-	if err := tmp.Chmod(0o644); err == nil {
-		err = tmp.Chown(uid, gid)
-	}
-	if err != nil {
-		tmp.Close()
-		os.Remove(name)
-		fail(err.Error())
-		return
-	}
-	if err := tmp.Sync(); err == nil {
-		err = tmp.Close()
-	}
-	if err != nil {
-		os.Remove(name)
-		fail(err.Error())
-		return
-	}
-	// rename replaces whatever is at the path, symlink included, without
-	// following it
-	if err := os.Rename(name, r.p.PubkeyList); err != nil {
-		os.Remove(name)
+	defer home.Close()
+	if err := home.WriteFile(filepath.Base(r.p.PubkeyList), []byte(strings.Join(lines, "\n")+"\n"), 0o644, uid, gid); err != nil {
 		fail(err.Error())
 		return
 	}

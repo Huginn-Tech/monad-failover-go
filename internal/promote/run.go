@@ -19,6 +19,7 @@ import (
 	"github.com/s0urledd/monad-failover-go/internal/place"
 	"github.com/s0urledd/monad-failover-go/internal/record"
 	"github.com/s0urledd/monad-failover-go/internal/rpcsync"
+	"github.com/s0urledd/monad-failover-go/internal/safefile"
 	"github.com/s0urledd/monad-failover-go/internal/state"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
 )
@@ -38,6 +39,11 @@ type Options struct {
 	Seq          string // --seq, validated by the caller
 	Version      string
 	Argv0        string // how the tool was invoked, for "re-run with" hints
+
+	// Notices are the warnings main printed before it cleared the screen
+	// (hardening that did not apply, environment overrides). They are said
+	// again once the run log is open, so they stay on screen and on disk.
+	Notices []string
 }
 
 // Run holds everything one live run knows.
@@ -70,6 +76,7 @@ type Run struct {
 	cachedIP      string
 	detectedIP    string // what the host reports, for comparison with --public-ip
 	enteredIP     string // typed by the operator when detection failed
+	ipNote        string // why detection failed, when the services contradicted each other
 	nodeName      string
 
 	// what the Foundation snapshot said about the imported keys, for the plan
@@ -170,6 +177,9 @@ func (r *Run) Promote() error {
 	if err := r.startLog(); err != nil {
 		return err
 	}
+	for _, n := range r.opt.Notices {
+		r.c.Warn(n)
+	}
 	r.c.Header(r.opt.Version)
 
 	for _, cmd := range []string{"systemctl", "monad-keystore", "monad-sign-name-record"} {
@@ -177,21 +187,35 @@ func (r *Run) Promote() error {
 			return ui.Die("Missing command: " + cmd)
 		}
 	}
+	if err := r.checkKeyTools(); err != nil {
+		return err
+	}
 	if _, err := os.Stat(r.p.NodeToml); err != nil {
 		return ui.Die("node.toml not found: " + r.p.NodeToml)
 	}
 	if _, err := os.Stat(r.p.EnvFile); err != nil {
 		return ui.Die(".env not found: " + r.p.EnvFile)
 	}
+	// The cutover reaches the config directory without following a symlink.
+	// A layout it could not open is refused here, before any work, and not
+	// with the services already stopped.
+	if r.st.Get("cutover_started") != "1" {
+		if err := r.checkConfigDir(); err != nil {
+			return err
+		}
+	}
 	if _, _, err := r.placementOwner(); err != nil {
 		return ui.Die("Cannot resolve the monad service account; refusing to prepare a cutover.")
 	}
 	pw := nodeconf.LoadKeystorePassword(r.p.EnvFile)
 	if len(pw) == 0 {
-		return ui.Die("KEYSTORE_PASSWORD not set in " + r.p.EnvFile)
+		return r.noPassword()
 	}
 	defer ui.Zero(pw)
 	r.tools = monad.Tools{Password: pw, EnvFile: r.p.EnvFile}
+	if err := r.checkOwnKeystores(); err != nil {
+		return err
+	}
 
 	if r.opt.Resume {
 		res, err := r.st.LoadResume(r.p.BackupRoot, netinfo.ValidIPv4)
@@ -413,7 +437,7 @@ func rpcSyncConfig(p paths.Paths, network string) (rpcsync.Config, error) {
 
 func (r *Run) detectNetwork() error {
 	r.network = ""
-	if data, err := os.ReadFile(r.p.NodeToml); err == nil {
+	if data, err := safefile.Read(r.p.NodeToml); err == nil {
 		for _, line := range strings.Split(string(data), "\n") {
 			if strings.HasPrefix(line, "network_name") {
 				parts := strings.Split(line, `"`)
@@ -442,7 +466,7 @@ func (r *Run) detectNetwork() error {
 			want = "143"
 		}
 		if chain != want {
-			return ui.Die("node.toml says network_name "+r.network+" but chain_id "+chain+" (expected "+want+").",
+			return ui.Die("node.toml says network_name "+r.network+" but chain_id "+ui.Printable(chain)+" (expected "+want+").",
 				"The config is inconsistent. Fix it before migrating.")
 		}
 	}
@@ -456,7 +480,7 @@ func (r *Run) detectNetwork() error {
 // mismatch; it never replaces the operator's value.
 func (r *Run) publicIP() string {
 	if r.cachedIP == "" {
-		r.cachedIP = netinfo.DetectPublicIPv4(r.p.IPURLs...)
+		r.cachedIP, r.ipNote = netinfo.DetectPublicIPv4Note(r.p.IPURLs...)
 		r.detectedIP = r.cachedIP
 	}
 	switch {
@@ -479,6 +503,9 @@ func (r *Run) ensureIP() error {
 		return nil
 	}
 	r.c.Warn("Could not detect this server's public IPv4 address.")
+	if r.ipNote != "" {
+		r.c.Println("  " + r.ipNote)
+	}
 	r.c.Println("  Enter the address peers reach this node at (or re-run with --public-ip).")
 	ans, err := r.c.Ask("public IPv4")
 	if err != nil {
@@ -486,7 +513,7 @@ func (r *Run) ensureIP() error {
 	}
 	ans = strings.TrimSpace(ans)
 	if !netinfo.ValidIPv4(ans) {
-		return ui.Die("Not a valid IPv4 address: " + ans)
+		return ui.Die("Not a valid IPv4 address: " + ui.Printable(ans))
 	}
 	r.enteredIP = ans
 	return nil
@@ -498,7 +525,7 @@ func (r *Run) locationGuard() error {
 	host, _ := os.Hostname()
 	r.c.Blank()
 	r.c.Println("  This will " + ui.Bold + "promote this full node to validator" + ui.Reset + ".")
-	r.c.Println("  Hostname:  " + ui.Bold + host + ui.Reset)
+	r.c.Println("  Hostname:  " + ui.Bold + ui.Printable(host) + ui.Reset)
 	if err := r.ensureIP(); err != nil {
 		return err
 	}
@@ -527,12 +554,16 @@ func (r *Run) backupConfig() error {
 			return ui.Die("Cannot back up required identity file: " + src)
 		}
 		if err := place.CopyPreserve(src, filepath.Join(r.backupDir, f)); err != nil {
-			return ui.Die("Could not back up " + src + " to " + r.backupDir)
+			return ui.Die("Could not back up "+src+" to "+r.backupDir, err.Error(), "Nothing has been changed.")
 		}
 	}
-	if _, err := os.Stat(r.p.PubkeyList); err == nil {
-		if err := place.CopyPreserve(r.p.PubkeyList, filepath.Join(r.backupDir, filepath.Base(r.p.PubkeyList))); err != nil {
-			return ui.Die("Could not back up " + r.p.PubkeyList + " to " + r.backupDir)
+	// The node does not read the listing. A symlink or anything else that is
+	// not a plain file is left out of the backup, not followed.
+	if fi, err := os.Lstat(r.p.PubkeyList); err == nil {
+		if !fi.Mode().IsRegular() {
+			r.c.Warn(r.p.PubkeyList + " is not a regular file; it is not part of the backup.")
+		} else if err := place.CopyPreserve(r.p.PubkeyList, filepath.Join(r.backupDir, filepath.Base(r.p.PubkeyList))); err != nil {
+			return ui.Die("Could not back up "+r.p.PubkeyList+" to "+r.backupDir, err.Error(), "Nothing has been changed.")
 		}
 	}
 	r.c.OK("Config backed up to " + r.backupDir)
@@ -591,6 +622,7 @@ func (r *Run) importKeys() error {
 				return ui.Die("Not found: " + f)
 			}
 		}
+		warnBackupAccess(r.c, src, r.p.EUID)
 		var ok bool
 		raw := nodeconf.ExtractIKMFromBackup(secpFile)
 		secpIKM, ok = nodeconf.ValidateIKM(raw)
@@ -606,6 +638,9 @@ func (r *Run) importKeys() error {
 		}
 		r.c.OK("IKM secrets extracted from backup files")
 	} else {
+		if err := r.manualEntryAllowed(); err != nil {
+			return err
+		}
 		r.c.Println("  Paste the validator IKM hex values. Input is hidden.")
 		r.c.Blank()
 		raw, err := r.c.AskHidden("SECP IKM_HEX")
@@ -688,7 +723,7 @@ func (r *Run) configure() error {
 	// Never touch the live node.toml before cutover. An abort at the plan
 	// must leave the full node identity unchanged.
 	if err := place.CopyPreserve(r.p.NodeToml, r.d.TomlNew); err != nil {
-		return ui.Die("Could not copy " + r.p.NodeToml + " to staging")
+		return ui.Die("Could not copy "+r.p.NodeToml+" to staging", err.Error(), "Nothing has been changed.")
 	}
 
 	if err := r.chooseBeneficiary(); err != nil {
@@ -772,7 +807,7 @@ func (r *Run) chooseBeneficiary() error {
 		r.c.Println(ui.Bold + "BENEFICIARY" + ui.Reset)
 		r.c.Println("Enter the beneficiary address from the old validator's node.toml.")
 		r.c.Println("Leave blank to keep the address already in this node's config:")
-		r.c.Println("    " + ui.Bold + orNone(cur) + ui.Reset)
+		r.c.Println("    " + ui.Bold + orNone(ui.Printable(cur)) + ui.Reset)
 		if ben, err = r.c.Ask("beneficiary"); err != nil {
 			return err
 		}
@@ -828,7 +863,7 @@ func (r *Run) chooseNodeName() error {
 		r.c.Println(ui.Bold + "NODE NAME" + ui.Reset)
 		r.c.Println("Per the migration docs, this node should take over the old validator's")
 		r.c.Println("node_name during migration. Leave empty to keep the current name:")
-		r.c.Println("    " + ui.Bold + orNone(cur) + ui.Reset)
+		r.c.Println("    " + ui.Bold + orNone(ui.Printable(cur)) + ui.Reset)
 		if name, err = r.c.Ask("node_name"); err != nil {
 			return err
 		}

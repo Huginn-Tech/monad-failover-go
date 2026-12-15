@@ -48,7 +48,7 @@ func checkRPC(c *ui.Console) int {
 // process exit code: 1 when a blocking issue was found.
 func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	c.Header(version)
-	c.Println(ui.Bold + "DRY RUN" + ui.Reset + " — read-only preflight. No files, keys or services are touched.")
+	c.Println(ui.Bold + "DRY RUN" + ui.Reset + " — changes nothing; it opens this node's own keystores once, to prove the password.")
 	fails, warns := 0, 0
 
 	c.Step("REQUIRED COMMANDS")
@@ -65,6 +65,7 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	} else {
 		c.Println("  monad-status not installed; sync is checked over RPC instead")
 	}
+	fails += dryRunKeyTools(c, p)
 
 	c.Step("FILES & ENVIRONMENT")
 	if _, err := os.Stat(p.NodeToml); err == nil {
@@ -79,27 +80,32 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	}
 	if _, err := os.Stat(p.EnvFile); err == nil {
 		c.OK(".env")
-		if pw := nodeconf.LoadKeystorePassword(p.EnvFile); len(pw) > 0 {
-			ui.Zero(pw)
-			c.OK("KEYSTORE_PASSWORD set")
-		} else {
-			c.Cross("KEYSTORE_PASSWORD not set in " + p.EnvFile)
-			fails++
-		}
+		fails += dryRunPassword(c, p)
 	} else {
 		c.Cross("missing: " + p.EnvFile)
 		fails++
 	}
 
 	c.Step("PUBLIC IP")
-	if ip := netinfo.DetectPublicIPv4(p.IPURLs...); ip != "" {
+	if ip, note := netinfo.DetectPublicIPv4Note(p.IPURLs...); ip != "" {
 		c.OK(ip + " (detected; --public-ip overrides it)")
 	} else {
 		c.Warn("could not detect the public IPv4 address; the run will ask for it, or pass --public-ip")
+		if note != "" {
+			c.Println("  " + note)
+		}
 		warns++
 	}
 
 	c.Step("DIRECTORIES")
+	// The live run refuses a config path it cannot open without following a
+	// symlink, as its first step: the same look, with the same explanation.
+	if f := configDirFinding(p); f != nil {
+		crossLines(c, f)
+		fails++
+	} else {
+		c.OK("config: " + p.ConfigDir)
+	}
 	for _, d := range []struct{ label, path, env string }{
 		{"backups", p.BackupRoot, "BACKUP_ROOT"}, {"logs", p.LogDir, "LOG_DIR"},
 	} {
@@ -197,6 +203,7 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 				fails++
 			}
 		}
+		warns += warnBackupAccess(c, dir, p.EUID)
 		c.Println("  Compare the derived public keys in the migration plan.")
 	}
 

@@ -33,11 +33,19 @@ func ExtractIKMFromBackup(path string) []byte {
 		return nil
 	}
 	defer ui.Zero(data)
+	return IKMFromBackup(data)
+}
+
+// IKMFromBackup is ExtractIKMFromBackup for content already in memory. The
+// result is a fresh buffer; data stays the caller's to zero.
+func IKMFromBackup(data []byte) []byte {
 	for _, line := range bytes.Split(data, []byte("\n")) {
 		if !bytes.Contains(line, []byte("Keystore secret:")) && !bytes.Contains(line, []byte("Keep your IKM secure:")) {
 			continue
 		}
-		fields := bytes.Fields(bytes.ReplaceAll(line, []byte("\r"), nil))
+		// The line is a view into data. The \r of a CRLF file is cut off
+		// that view, not through a copy of the secret nobody would zero.
+		fields := bytes.Fields(bytes.TrimRight(line, "\r"))
 		if len(fields) == 0 {
 			return nil
 		}

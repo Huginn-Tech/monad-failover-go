@@ -7,17 +7,29 @@ It is a single static binary built from this repository with no third-party
 modules; every import is from the Go standard library. Concretely, it:
 
 - reads `KEYSTORE_PASSWORD` from `/home/monad/.env` (by parsing the one line, not
-  by executing the file) and reads your `secp-backup` / `bls-backup` files
+  by executing the file) and reads your `secp-backup` / `bls-backup` files.
+  The `.env` must be a regular file, not a symbolic link, of at most 1 MiB. A
+  file with more than one `KEYSTORE_PASSWORD` assignment, an indented or
+  `export` line, or a space or tab after the value is refused. The value read
+  is proven by opening this node's own `id-secp` and `id-bls` with it, in the
+  dry run and before anything is staged
 - writes only under `/home/monad/monad-bft/config`, to
   `/home/monad/pubkey-secp-bls` (the public-key listing of the install guide)
   and under its own root-only directory `/var/lib/monad-failover` (resume
   state, staging, the identity backup, the re-exported key backups and the
   run logs)
 - manages only the `monad-bft`, `monad-execution` and `monad-rpc` systemd units
-- runs `monad-keystore`, `monad-sign-name-record`, `monad-status` and
-  `systemctl` with argument vectors, never through a shell
-- makes four kinds of outbound requests: `ifconfig.me/ip`, then
-  `api.ipify.org`, then `icanhazip.com` (HTTPS, the first valid answer wins)
+- runs `systemctl`, `journalctl`, `monad-keystore`, `monad-sign-name-record`,
+  `monad-status` and `clear` with argument vectors, never through a shell.
+  As root, a run is refused unless `monad-keystore` and
+  `monad-sign-name-record`, their directories and every directory above them
+  up to `/`, and every `PATH` entry in front of them, are root-owned and not
+  writable by group or others
+- makes four kinds of outbound requests: `ifconfig.me/ip`,
+  `api.ipify.org` and `icanhazip.com` (HTTPS; all three are asked, an answer
+  that is not an IPv4 address or is a private, loopback or link-local one is
+  ignored, and the remaining answers must name the same address, or
+  detection fails)
   to detect the server's public IPv4 (compared with an explicit `--public-ip`); Monad Foundation's
   validator snapshot (`bucket.monadinfra.com/validator-data/<network>.json`,
   HTTPS) to read the last published name record sequence for your key, which
@@ -31,9 +43,13 @@ modules; every import is from the Go standard library. Concretely, it:
   historical view of the validator identity. The lookup includes its public SECP key in
   the URL. As with any HTTPS request, the endpoint also sees the caller's IP.
   An unreachable snapshot never blocks a run. When IP detection fails before
-  signing, the run asks for the address (`--public-ip` gives it up front)
+  signing, the run asks for the address (`--public-ip` gives it up front).
+  All of these requests use Go's standard HTTP client, which honours
+  `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` from the environment and
+  follows redirects, though never from https to another scheme
 - reads `/proc/net/tcp` and `/proc/net/tcp6` in the dry run to report RPC
-  ports listening on non-loopback addresses
+  ports listening on non-loopback addresses, and `/proc/uptime` to tell how
+  long `monad-bft` has been running
 
 It contains no telemetry and never transmits your keys or password anywhere.
 The process runs with umask `077`, so every file it creates (key backups,
@@ -44,7 +60,11 @@ password is never written alongside the encrypted keystores.
 provide them and when the tool exports fresh copies after cutover. Anyone with
 those files can reconstruct the validator keys without the keystore password.
 Their private file permissions are not encryption. Store off-server copies in
-an encrypted vault and restrict access to copies left on the node. The separate
+an encrypted vault and restrict access to copies left on the node. The dry run
+and the key import warn when the backup files you supply, or their directory,
+belong to another account or are open to group or others; that is a warning,
+not a stop. Each exported backup is read back before it is kept and must hold
+a valid IKM and the public key the plan confirmed. The separate
 `failover-<timestamp>/` directory holds this target's original encrypted
 keystores and config; it is not a backup of the incoming validator identity.
 
@@ -56,11 +76,21 @@ arguments are visible in `/proc/<pid>/cmdline` to any local user. This is a prop
 of the Monad CLI, not something this tool can avoid. On a validator you should
 already treat local access as full compromise, but if you want defence in depth,
 mount `/proc` with `hidepid=2` so process arguments are not readable across users.
+Audit or monitoring software that records the arguments of every process
+captures them as well, and `hidepid` does not change that. The dry run and
+the start of a live run each open this node's own keystores this way, so the
+password is on a command line there too.
 
-The tool itself never echoes or logs the password or IKM: manual IKM entry is
-read with terminal echo off, and the output of every key-tool invocation that
-carries a secret on its command line is discarded or parsed, never written to the
-run log, so even an error path that echoed its arguments could not land there.
+The tool itself never echoes or logs the password or IKM. Manual IKM entry is
+read with terminal echo off; a live run refuses it when its input is not a
+terminal, and terminal input not yet read is discarded when echo is restored.
+The error output of every key-tool invocation that carries a secret on its
+command line is discarded, and its standard output is discarded, parsed or,
+for an export, written to the backup file. The raw output never reaches the
+run log. What can reach it are values parsed out of that output and checked
+for their shape (the public keys, the signed address and sequence) and, when
+the signer's output is refused, the one field name or value that was refused,
+reduced to printable characters and at most 64 of them.
 
 ## A second caveat: secrets in memory
 
@@ -72,15 +102,22 @@ does about that inside its own memory:
   code manages are zeroed after use: the `.env` contents, the backup file
   contents, a typed IKM, the parsed values, and the output of
   `monad-keystore recover`, which carries the secret alongside the public
-  key. Terminal input is read through one fixed buffer this code owns, and a
-  consumed line is zeroed out of it at once. The password buffer is zeroed
-  when the run ends.
+  key. That output is read into one fixed buffer, and output that fills it
+  is refused, not read into a larger one. An exported backup goes from the
+  tool straight to its file. It is read back to be verified and again for
+  the public-key listing, each time into a buffer that is zeroed, and only
+  the public-key line is ever made a string. Terminal input is read through
+  one fixed buffer this code owns, and a consumed line is zeroed out of it
+  at once. The password buffer is zeroed when the run ends. A run ended by a
+  signal, Ctrl-C included, exits without zeroing these buffers.
 - After every command that carried a secret on its argument vector, the
   garbage collector runs and free memory is returned to the kernel.
 - Core dumps are disabled and the process is made non-dumpable; as root,
   memory locking is attempted so nothing pages out to swap. Each of these is
-  best effort: a failure is printed before the run starts and the run
-  continues.
+  best effort: a failure is printed before the run starts, and a live run
+  prints it again after it has cleared the screen, so it is in the run log;
+  the run continues. The memory lock and the non-dumpable flag apply to this
+  process, not to the Monad tools it runs.
 
 What it cannot do: the copy Go makes of each argument for `execve` belongs to
 the runtime. It is collected, not zeroed, and can stay in a reused page until
@@ -123,7 +160,17 @@ grounds. On startup the tool:
 - refuses the test-only overrides `MF_STATE_DIR`, `MF_IP_URL`,
   `MF_UPTIME_API_BASE`, `MF_RPC_LOCAL_URL` and `MF_RPC_REFERENCE_URLS` in a
   live (root) run instead of ignoring them, so a stray variable can never be
-  assumed honoured.
+  assumed honoured. `MONAD_HOME`, `BACKUP_ROOT`, `LOG_DIR`,
+  `FOUNDATION_DATA_BASE`, `FOUNDATION_MAX_AGE`, `MF_HEALTH_WAIT` and
+  `MF_SYNC_WAIT` are honoured as root. Each one that is set is printed
+  before the run starts, and a live run prints it again after it has cleared
+  the screen, so it is in the run log. `FOUNDATION_DATA_BASE` must be an
+  `https://` URL; only the unprivileged test suite may use another;
+- refuses a config path that has a symbolic link in it, a `.env` that is not
+  a regular file or whose `KEYSTORE_PASSWORD` line can be read two ways, a
+  password that does not open this node's own keystores, and a key tool
+  another account could replace. A run refuses each before it changes
+  anything, and the dry run reports each as a failed check.
 
 Do not remove resume state just to bypass a refusal. If it cannot safely be
 resumed, follow [manual recovery](docs/recovery.md) before starting a fresh run.
@@ -153,15 +200,32 @@ every point it can be interrupted is recoverable:
   symlink and the write would follow it, and no checksum afterwards can undo a
   write to the wrong file. The file is fsynced before the rename. The live file
   is checked once more after the rename.
-- One boundary is not fully closed and is worth stating plainly: the
-  destination directory belongs to the `monad` account, so the rename target is
-  a path that account can manipulate. The single-open write removes the
-  write-through-a-symlink hazard, and the check after the rename means a
-  substitution is detected and the run stops before the services start, but
-  a rename by file descriptor is not available, so detection rather than
-  prevention is the guarantee for that last step. Operators who want the
-  hazard gone entirely can make the config directory itself root-owned, with
-  the `monad` account holding read and execute only.
+- The destination directory belongs to the `monad` account, which could move
+  it aside and leave a symbolic link at its path. So after the services are
+  stopped the config directory is opened once, component by component from
+  `/`, following no symbolic link, and every step on the three files goes
+  through that descriptor: create, owner and mode, write, fsync, rename, the
+  re-read and the removal of a leftover temporary file. Root never writes
+  outside the directory it opened. Before the units are unmasked, the
+  checksums and the owner, group and mode are read through the same
+  descriptor, and the path is walked again and must lead to the same
+  directory (device and inode). If it does not, the run stops and unmasks
+  and starts nothing.
+- One boundary is not closed and is worth stating plainly: the `monad`
+  account still owns the directory. It can change the files, or swap the
+  directory, after that last check and before the node opens its files by
+  path, so this is not a privilege boundary against that account for the
+  node's own start. Reads made before the directory is opened, such as the
+  identity backup and the reading of `.env` and `node.toml`, go by path, and
+  only the last component is protected against a symbolic link there.
+  Operators who want more can make the config directory itself root-owned,
+  with the `monad` account holding read and execute only; the manual restore
+  in [docs/recovery.md](docs/recovery.md) then needs root's
+  `install -o monad -g monad` form.
+- The node's `peers.toml` is saved through the same descriptor once the
+  services are stopped; the copy is root-owned, mode `0600`. Every copy or
+  checksum of a file in the `monad`-owned directory opens it once without
+  following a symbolic link, requires a regular file and stops at 16 MiB.
 - The units are masked before the swap and unmasked only once every file is in
   place. A plain stop is not enough: the units are normally enabled, so a reboot
   between two renames would otherwise bring the node up with a mixed identity.
@@ -201,9 +265,16 @@ used. The snapshot's network and chain id must be the ones this node is on and
 its timestamp must be recent. The entry must match your SECP key exactly and be
 unique, and its BLS key must match the key you imported. A validator with no
 published record is reported as unknown, never as sequence zero, and a sequence
-outside the range a JSON number carries intact is refused. A conflicting BLS key
-blocks the preparation and removes what was staged. A missing or unusable
-snapshot permits manual input and never blocks a run.
+outside the range a JSON number carries intact is refused. So is one at the top
+of that range, which leaves no higher value to sign: it is treated as unusable,
+not suggested. A conflicting BLS key blocks the preparation and removes what
+was staged. A missing or unusable snapshot permits manual input and never
+blocks a run.
+
+Text taken from the snapshot, from the uptime API, from RPC errors, from
+`node.toml` and from the signer's output is reduced to printable characters
+and capped in length before it is shown. `FOUNDATION_DATA_BASE`, if set, must
+be an `https://` URL.
 
 Before cutover, `--resume` discards a plan if a new IP detection contradicts
 the signed address or the published sequence reaches the planned value. A later snapshot outage cannot revive it. Once the
@@ -233,8 +304,12 @@ answer cannot be skipped. If both sources remain absent, a previously approved
 run finishes with a warning. Without approval it stays pending after cutover.
 
 Final verification checks both live keystores against the files this migration
-placed, even when a previous attempt already exported backups. The export runs
-only once. Operators can edit `node.toml` once the validator runs here.
+placed, even when a previous attempt already exported backups. Each export is
+checked before it is renamed into place. A mismatch discards it, the run exits
+with code 1, and `--resume` retries the export. A completed export is not
+repeated. Temporary `.key-backup-*` files left behind by a killed run are
+removed at the next export. Operators can edit `node.toml` once the validator
+runs here.
 
 The monval uptime figure is a 24 hour window keyed on the public key. It does
 not prove that this new server is currently participating. Missing fields or
@@ -243,17 +318,25 @@ an inactive result are advisory and do not prevent key backup export.
 ## Verifying what you run
 
 - Compare `sha256sum /usr/local/bin/monad-failover` against the checksum in the
-  README. The build is reproducible: with Go 1.24.7 on linux/amd64, the
+  README. The build is reproducible: with Go 1.26.12 on linux/amd64, the
   source install in the README yields the same bytes. CI builds
   the release the same way and fails any change where the README checksum and
   the build drift apart, and the release workflow refuses to publish a binary
-  whose checksum differs from the tagged README.
+  whose checksum differs from the tagged README. The actions both workflows
+  use are pinned to commit ids. The checkout keeps no credentials, and of the
+  commands the release runs only the publish step is given the token that can
+  write a release. A tag is released only if its commit is on `main`, and files
+  already published for a tag are never replaced.
 - Run `monad-failover --dry-run` first. It performs every preflight check
-  read-only and changes nothing.
-- The code is about 6,200 lines under `cmd/` and `internal/`. The parts that
-  touch secrets, root-owned state and the live node are `internal/state`
+  read-only and changes nothing. It opens this node's own keystores once with
+  the `.env` password, to prove that the password works.
+- The code is about 7,500 lines under `cmd/` and `internal/`, tests and test
+  fixtures aside. The parts that touch secrets, root-owned state and the
+  live node are `internal/state`
   (resume record), `internal/place` (checksummed placement), `internal/monad`
-  (the key tools and signer), `internal/netinfo`, `internal/foundation` and
+  (the key tools and signer), `internal/nodeconf` (`.env`, `node.toml` and the
+  key backup format), `internal/safefile` (reading files the `monad` account
+  owns), `internal/netinfo`, `internal/foundation` and
   `internal/uptime` and `internal/rpcsync` (the four kinds of network request) and `internal/promote` (the
   flow). `go vet ./...` and `go test ./...` run without root, network or
   systemd.
@@ -274,7 +357,9 @@ root-owned sticky directory such as `/tmp` is accepted as an ancestor, never
 as the directory itself. A directory that passes is set to `0700`. Key
 exports are written through uniquely named `O_EXCL` temporary files and
 renamed into place; no predictable temporary path is ever opened. Earlier
-exports are kept under unique `.bak` names, never overwritten.
+exports are kept under unique `.bak` names, never overwritten. The public-key
+listing in `/home/monad` is written through a descriptor of that directory,
+opened without following a symbolic link, and renamed into place.
 
 Preparation changes nothing about the live config directory, `.env` or the
 key files, not even ownership or mode. Placement sets the three destination

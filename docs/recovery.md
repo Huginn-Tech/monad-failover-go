@@ -17,9 +17,13 @@ journalctl -u monad-bft -u monad-execution -e
 grep -E '^(last_step|cutover_started|swap_done)=' /var/lib/monad-failover/state
 ```
 
+A finished run removes the state file. A missing file therefore says nothing
+by itself: if the services are running with the validator keys, the run
+completed and the last row applies.
+
 | State | Meaning | Ways forward |
 |---|---|---|
-| no `cutover_started=1` | Nothing on this node has changed | `--resume`, or run again without `--resume` for a fresh plan. The old validator can run again as it was |
+| state file present, no `cutover_started=1` | Nothing on this node has changed | `--resume`, or run again without `--resume` for a fresh plan. The old validator can run again as it was |
 | `cutover_started=1`, no `swap_done=1` | Masking or stopping may have failed, or files may be partly replaced | Use `--resume`. Restore only if you have verified that the validator never ran here. |
 | `swap_done=1`, `last_step=6` | The files are in place. Services may already be unmasked or running. | Check the units, then use `--resume`. Declining startup leaves existing services as they are. |
 | `last_step=7` or the services ran | **The validator has run on this server** | `--resume` only. Do not restore the full-node backup below: that takes the validator down, and the old server can only take over again with a newly signed record of a higher sequence |
@@ -40,6 +44,16 @@ grep -E '^(last_step|cutover_started|swap_done)=' /var/lib/monad-failover/state
   `--resume` to recheck. Keep RPC closed to the public.
 - Backup export failed: preserve the validator backup files you supplied and
   the timestamped `.bak` copies. Fix the reported cause, then run `--resume`.
+- The config directory was replaced or cannot be opened: the message names
+  the part of `/home/monad/monad-bft/config` that is a symbolic link or not
+  a directory, or says the path no longer leads to the directory the run
+  wrote to. The run has unmasked and started nothing; do not start the
+  services. Make every part of that path a real directory again, and put
+  the directory back if it was moved aside. It must hold `id-secp`, `id-bls`
+  and `node.toml`: without `swap_done=1` each is this node's own file as in
+  the backup or already the validator's, with it all three are the
+  validator's. Then run `monad-failover --resume`, which checks them against
+  what it recorded before anything is started.
 
 Logs are in `/var/lib/monad-failover/logs/`. The current run's state is
 `/var/lib/monad-failover/state`. Read it as text, never source it as shell code.
@@ -62,7 +76,7 @@ On this server, as root. The validator stays down while you wait:
 backup=/var/lib/monad-failover/backup/failover-YYYYMMDD-HHMMSS-NNNNNNNNNN   # the one this run printed
 systemctl stop monad-bft monad-execution monad-rpc
 # wait until ten minutes have passed since the services were stopped for the swap
-cp -a "$backup/peers.toml" /home/monad/monad-bft/config/peers.toml
+runuser -u monad -- sh -c 'cat > /home/monad/monad-bft/config/peers.toml' < "$backup/peers.toml"
 systemctl start monad-bft monad-execution monad-rpc
 monad-failover --resume
 ```
@@ -138,13 +152,18 @@ fails. These are the default installation paths; review any custom paths first.
 4. Restore the complete set, then compare every file before starting services:
 
    ```bash
-   install -o monad -g monad -m 600 "$backup/id-secp" "$config/id-secp" &&
-   install -o monad -g monad -m 600 "$backup/id-bls" "$config/id-bls" &&
-   install -o monad -g monad -m 600 "$backup/node.toml" "$config/node.toml" &&
+   for f in id-secp id-bls node.toml; do
+     runuser -u monad -- sh -c 'umask 077; cat > "$1"' sh "$config/$f" < "$backup/$f" || break
+   done &&
    cmp "$backup/id-secp" "$config/id-secp" &&
    cmp "$backup/id-bls" "$config/id-bls" &&
    cmp "$backup/node.toml" "$config/node.toml"
    ```
+
+   If the config directory is root-owned (the stricter setup in
+   [SECURITY.md](../SECURITY.md)), use
+   `install -o monad -g monad -m 600 "$backup/id-secp" "$config/id-secp"`
+   for each of the three files instead.
 
    If `pubkey-secp-bls` was backed up, restore that public-key listing to
    `/home/monad/pubkey-secp-bls` as well. If any copy or comparison fails, leave

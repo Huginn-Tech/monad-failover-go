@@ -73,10 +73,11 @@ func TestPlacedOwnershipRoot(t *testing.T) {
 		t.Skip("root ownership test")
 	}
 	staged, live, want := setup(t, "new")
-	if _, err := VerifiedOwned(staged, live, want, "key", "backup", 65534, 65534); err != nil {
+	d := openDir(t, live)
+	if _, err := VerifiedOwned(staged, d, "id-secp", want, "key", "backup", 65534, 65534); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckMetadata(live, 65534, 65534); err != nil {
+	if err := d.CheckMetadata("id-secp", 65534, 65534); err != nil {
 		t.Fatal(err)
 	}
 }

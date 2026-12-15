@@ -31,6 +31,12 @@ func TestLoadKeystorePassword(t *testing.T) {
 		{"", ""},
 		{"KEYSTORE_PASSWORD='it''s'\n", "it''s"},
 		{"KEYSTORE_PASSWORD=$(touch /tmp/pwned)\n", "$(touch /tmp/pwned)"},
+		// blanks inside the quotes belong to the value
+		{"KEYSTORE_PASSWORD='test pass '\n", "test pass "},
+		// a file the node's services could read differently yields nothing
+		{"KEYSTORE_PASSWORD='first'\nKEYSTORE_PASSWORD='second'\n", ""},
+		{"KEYSTORE_PASSWORD='testpass' \n", ""},
+		{"KEYSTORE_PASSWORD=testpass\t\r\n", ""},
 	} {
 		p := write(t, ".env", tc.env)
 		if got := string(LoadKeystorePassword(p)); got != tc.want {
@@ -38,6 +44,40 @@ func TestLoadKeystorePassword(t *testing.T) {
 		}
 	}
 	if got := string(LoadKeystorePassword("/nonexistent/.env")); got != "" {
+		t.Errorf("missing file: got %q", got)
+	}
+}
+
+// A shell and systemd take the last of several assignments and drop blanks
+// after the value. A file that reads two ways is refused, with the reason.
+func TestKeystorePasswordProblem(t *testing.T) {
+	const duplicate = "the file has more than one KEYSTORE_PASSWORD line"
+	const blank = "the value ends in a space or tab outside quotes"
+	for _, tc := range []struct{ env, want string }{
+		{"KEYSTORE_PASSWORD='testpass'\n", ""},
+		{"KEYSTORE_PASSWORD='test pass '\r\n", ""},
+		{"# KEYSTORE_PASSWORD='old'\nKEYSTORE_PASSWORD='testpass'\n", ""},
+		{"OTHER_KEYSTORE_PASSWORD=x\nKEYSTORE_PASSWORD='testpass'\n", ""},
+		{"KEYSTORE_PASSWORD=\n", ""},
+		{"", ""},
+		{"KEYSTORE_PASSWORD='first'\nKEYSTORE_PASSWORD='second'\n", duplicate},
+		{"KEYSTORE_PASSWORD='same'\nOTHER=1\nKEYSTORE_PASSWORD='same'\n", duplicate},
+		{"KEYSTORE_PASSWORD='first'\n  KEYSTORE_PASSWORD='second'\n", duplicate},
+		{"KEYSTORE_PASSWORD='first'\nexport KEYSTORE_PASSWORD='second'\n", duplicate},
+		{"KEYSTORE_PASSWORD='testpass' \n", blank},
+		{"KEYSTORE_PASSWORD=testpass\t\n", blank},
+		{"KEYSTORE_PASSWORD=testpass \r\n", blank},
+		{"export KEYSTORE_PASSWORD='testpass'\n", "the KEYSTORE_PASSWORD line is indented or starts with export"},
+	} {
+		p := write(t, ".env", tc.env)
+		if got := KeystorePasswordProblem(p); got != tc.want {
+			t.Errorf("%q: got %q want %q", tc.env, got, tc.want)
+		}
+		if tc.want != "" && LoadKeystorePassword(p) != nil {
+			t.Errorf("%q: a refused file still yielded a password", tc.env)
+		}
+	}
+	if got := KeystorePasswordProblem("/nonexistent/.env"); got != "" {
 		t.Errorf("missing file: got %q", got)
 	}
 }
@@ -266,5 +306,48 @@ func TestRootValueCommentsQuotesAndDuplicates(t *testing.T) {
 	p := write(t, "node.toml", `beneficiary = "`+addr+`"`+"\n"+`beneficiary = "`+addr+`"`)
 	if _, err := ReadValue(p, "beneficiary", ""); err == nil {
 		t.Fatal("duplicate accepted")
+	}
+}
+
+// .env and node.toml belong to the monad account and are read as root: a
+// symlink under the name is not followed, and for .env the reason is given.
+func TestConfigFilesBehindASymlinkAreNotRead(t *testing.T) {
+	env := write(t, ".env", "KEYSTORE_PASSWORD='testpass'\n")
+	if got := EnvFileProblem(env); got != "" {
+		t.Errorf("a plain .env: %q", got)
+	}
+	link := env + ".link"
+	if err := os.Symlink(env, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadKeystorePassword(link); got != nil {
+		t.Errorf("a password was read through a symlink: %q", got)
+	}
+	if got := KeystorePasswordProblem(link); got != "" {
+		t.Errorf("a symlink is not a problem with the line: %q", got)
+	}
+	if got := EnvFileProblem(link); !strings.Contains(got, ".env.link is a symbolic link") {
+		t.Errorf("symlinked .env: %q", got)
+	}
+	if got := EnvFileProblem("/nonexistent/.env"); got != "" {
+		t.Errorf("missing .env: %q", got)
+	}
+
+	toml := write(t, "node.toml", "beneficiary = \"0xabc\"\nenable_publisher = true\nenable_client = true\nexpand_to_group = true\n")
+	tomlLink := toml + ".link"
+	if err := os.Symlink(toml, tomlLink); err != nil {
+		t.Fatal(err)
+	}
+	if got := TomlGet(toml, "beneficiary"); got != "0xabc" {
+		t.Errorf("plain node.toml: %q", got)
+	}
+	if got := TomlGet(tomlLink, "beneficiary"); got != "" {
+		t.Errorf("a value was read through a symlink: %q", got)
+	}
+	if _, err := ReadValue(tomlLink, "beneficiary", ""); err == nil || errors.Is(err, ErrMissing) {
+		t.Errorf("ReadValue through a symlink: %v", err)
+	}
+	if got := MissingConfigFlags(tomlLink); len(got) != 3 {
+		t.Errorf("flags were read through a symlink: %v", got)
 	}
 }

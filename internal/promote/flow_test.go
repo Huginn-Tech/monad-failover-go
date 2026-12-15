@@ -52,6 +52,11 @@ func repoRoot(t *testing.T) string {
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	root := t.TempDir()
+	// The cutover follows no symlink on the way to the config directory; a
+	// TMPDIR that sits behind one must not fail the suite.
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
 	// t.TempDir honours the umask; the directory checks refuse a
 	// group-writable ancestor, so pin it down.
 	if err := os.Chmod(root, 0o700); err != nil {
@@ -87,7 +92,7 @@ func newHarness(t *testing.T) *harness {
 	h.sysPath = os.Getenv("PATH")
 	t.Setenv("PATH", filepath.Join(repoRoot(t), "tests", "mocks")+":"+h.sysPath)
 	for _, k := range []string{"MOCK_PREMASKED", "MOCK_RPC_DISABLED", "MOCK_MASK_FAIL", "MOCK_FAIL_START", "MOCK_CRASH_AFTER_START",
-		"MOCK_STATUS", "MOCK_BLOCK_DIFF", "MOCK_STATUS_AFTER", "MOCK_SEQ_OFFSET", "MOCK_UDP_PORT", "MOCK_SIGNER_OMIT", "MOCK_FAIL_RECOVER_PATH",
+		"MOCK_STATUS", "MOCK_BLOCK_DIFF", "MOCK_STATUS_AFTER", "MOCK_SEQ_OFFSET", "MOCK_UDP_PORT", "MOCK_SIGNER_OMIT", "MOCK_FAIL_RECOVER_PATH", "MOCK_WRONG_PUB_PATH",
 		"MOCK_UNIT_DIR", "MOCK_MISSING_UNIT", "MOCK_STOP_SLEEP", "MOCK_STOP_FAIL", "MOCK_QUERY_FAIL", "MOCK_STATUS_EXIT", "MOCK_ACTIVE_USEC", "MOCK_JOURNAL"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)

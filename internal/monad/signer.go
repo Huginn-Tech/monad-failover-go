@@ -85,10 +85,12 @@ func ParseEndpoint(out, requested string, legacyUDP bool) (Signed, string, error
 		key, _, found := strings.Cut(line, "=")
 		key = strings.TrimSpace(key)
 		if !found || !signedFields[key] {
-			if !found || strings.ContainsAny(key, " \t") {
-				key = "a line that is not a field"
+			// What is quoted is the signer's own output: printable and short.
+			shown := ui.Printable(key)
+			if !found || shown == "" || strings.ContainsAny(key, " \t") {
+				shown = "a line that is not a field"
 			}
-			return Signed{}, "", ui.Die("The signer printed something this version does not write to node.toml: "+key+".",
+			return Signed{}, "", ui.Die("The signer printed something this version does not write to node.toml: "+shown+".",
 				"The signature covers it, so the node would refuse the config at start.",
 				"Nothing has been written. Check the installed Monad version against the README.")
 		}
@@ -117,21 +119,21 @@ func ParseEndpoint(out, requested string, legacyUDP bool) (Signed, string, error
 	s.Seq = lastField(get("self_record_seq_num"))
 
 	if !netinfo.ValidIPv4(ip) {
-		return s, "", ui.Die("Signer emitted self_address='"+ip+"', which is not a plain IPv4 address.",
+		return s, "", ui.Die("Signer emitted self_address='"+ui.Printable(ip)+"', which is not a plain IPv4 address.",
 			"Nothing has been written. Check the installed monad version and re-run.")
 	}
 	if !netinfo.ValidPort(tcp) {
-		return s, "", ui.Die("Signer emitted an unusable self_tcp_port ('" + tcp + "'). Nothing written.")
+		return s, "", ui.Die("Signer emitted an unusable self_tcp_port ('" + ui.Printable(tcp) + "'). Nothing written.")
 	}
 	if !legacyUDP {
 		if _, ok := signerLine(out, "self_udp_port"); ok {
 			return s, "", ui.Die("Unexpected self_udp_port in signer output")
 		}
 	} else if !netinfo.ValidPort(udp) {
-		return s, "", ui.Die("Signer emitted an unusable self_udp_port ('" + udp + "'). Nothing written.")
+		return s, "", ui.Die("Signer emitted an unusable self_udp_port ('" + ui.Printable(udp) + "'). Nothing written.")
 	}
 	if !netinfo.ValidPort(auth) {
-		return s, "", ui.Die("Signer emitted an unusable self_auth_port ('" + auth + "'). Nothing written.")
+		return s, "", ui.Die("Signer emitted an unusable self_auth_port ('" + ui.Printable(auth) + "'). Nothing written.")
 	}
 	// node.toml holds a single port inside self_address, so the two must
 	// agree; otherwise writing the combined form would silently drop one.

@@ -89,6 +89,9 @@ func TestZero(t *testing.T) {
 // safe, including twice, since the signal handler may race a prompt.
 func TestRestoreTerminalWithoutTTY(t *testing.T) {
 	c, _, _ := console(t, "secret\n")
+	if c.InputIsTerminal() {
+		t.Error("a pipe was taken for a terminal")
+	}
 	c.RestoreTerminal()
 	if s, err := c.AskHidden("x"); err != nil || string(s) != "secret" {
 		t.Errorf("AskHidden after restore: %q %v", s, err)
