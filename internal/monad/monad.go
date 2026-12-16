@@ -311,13 +311,6 @@ func StatusWithin(limit time.Duration) (status, blockDiff string, ok bool) {
 	}
 }
 
-// Clear clears the terminal before a live run; failure is ignored.
-func Clear(w io.Writer) {
-	cmd := exec.Command("clear")
-	cmd.Stdout = w
-	_ = cmd.Run()
-}
-
 var errNoMonadUser = errors.New("monad user not found")
 
 // MonadIDs returns the uid and gid of the monad service account.
