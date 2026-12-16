@@ -224,41 +224,41 @@ func (s Store) Get(key string) string {
 	return strings.Join(vals, "\n")
 }
 
-// Set records key=value atomically: the file is rewritten to a temporary
-// name created inside the root-only directory (never a predictable path)
-// and renamed over the old one.
-func (s Store) Set(key, value string) error {
-	var out []string
-	for _, l := range s.lines() {
-		if l == "" || strings.HasPrefix(l, key+"=") {
-			continue
+// Set records one key=value pair; see SetAll.
+func (s Store) Set(key, value string) error { return s.SetAll([2]string{key, value}) }
+
+// SetAll records the pairs in one atomic write: after a crash the file holds
+// all of them or none. It is written to a temporary name created inside the
+// root-only directory (never a predictable path) and renamed over the old one.
+func (s *Store) SetAll(pairs ...[2]string) error {
+	lines := s.lines()
+	for _, p := range pairs {
+		// One of these would be read back as another key or another value.
+		if p[0] == "" || strings.ContainsAny(p[0], "=\n") || strings.Contains(p[1], "\n") {
+			return ui.Die(fmt.Sprintf("Refusing to record an unusable value for %q in the state file.", p[0]))
 		}
-		out = append(out, l)
+		lines = put(lines, p[0], p[1])
 	}
-	out = append(out, key+"="+value)
+	failed := ui.Die("Could not write to " + s.dir.Root)
 	tmp, err := os.CreateTemp(s.dir.Root, ".state.*")
 	if err != nil {
-		return ui.Die("Could not write to " + s.dir.Root)
+		return failed
 	}
 	name := tmp.Name()
-	if _, err := tmp.WriteString(strings.Join(out, "\n") + "\n"); err != nil {
-		tmp.Close()
-		os.Remove(name)
-		return ui.Die("Could not write to " + s.dir.Root)
+	_, err = tmp.WriteString(strings.Join(lines, "\n") + "\n")
+	if err == nil {
+		err = tmp.Sync()
 	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		os.Remove(name)
-		return ui.Die("Could not write to " + s.dir.Root)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
 	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(name)
-		return ui.Die("Could not write to " + s.dir.Root)
+	if err == nil {
+		_ = os.Chmod(name, 0o600)
+		err = os.Rename(name, s.dir.File)
 	}
-	_ = os.Chmod(name, 0o600)
-	if err := os.Rename(name, s.dir.File); err != nil {
+	if err != nil {
 		os.Remove(name)
-		return ui.Die("Could not write to " + s.dir.Root)
+		return failed
 	}
 	dir, err := os.Open(s.dir.Root)
 	if err != nil {
@@ -266,6 +266,27 @@ func (s Store) Set(key, value string) error {
 	}
 	defer dir.Close()
 	return dir.Sync()
+}
+
+// put sets key in lines: in place, or at the end when it is new. A repeated
+// key is reduced to one line.
+func put(lines []string, key, value string) []string {
+	var out []string
+	done := false
+	for _, l := range lines {
+		switch {
+		case l == "":
+		case !strings.HasPrefix(l, key+"="):
+			out = append(out, l)
+		case !done:
+			out = append(out, key+"="+value)
+			done = true
+		}
+	}
+	if !done {
+		out = append(out, key+"="+value)
+	}
+	return out
 }
 
 // Clear removes the state file.

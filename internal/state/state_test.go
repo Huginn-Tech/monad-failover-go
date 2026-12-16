@@ -92,6 +92,28 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 }
 
+// SetAll is one write: a known key keeps its line, a new one is appended, and
+// a pair that does not fit the format leaves the file as it was.
+func TestSetAll(t *testing.T) {
+	d, _ := newDir(t)
+	s := writeState(t, d, "network=testnet\nlast_step=3\nip=203.0.113.7\n")
+	if err := s.SetAll([2]string{"last_step", "4"}, [2]string{"secp_pub", "02ab"}); err != nil {
+		t.Fatal(err)
+	}
+	const want = "network=testnet\nlast_step=4\nip=203.0.113.7\nsecp_pub=02ab\n"
+	if got, _ := os.ReadFile(d.File); string(got) != want {
+		t.Errorf("state file:\n%s", got)
+	}
+	for _, bad := range [][2]string{{"bls_pub", "x\nlast_step=8"}, {"a=b", "1"}, {"a\nb", "1"}, {"", "1"}} {
+		if err := s.SetAll([2]string{"last_step", "5"}, bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+		if got, _ := os.ReadFile(d.File); string(got) != want {
+			t.Errorf("%q changed the state file:\n%s", bad, got)
+		}
+	}
+}
+
 func TestDuplicateKeyIsRefusedNotFirstMatched(t *testing.T) {
 	d, _ := newDir(t)
 	s := d.Store()
