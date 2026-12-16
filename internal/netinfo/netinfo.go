@@ -5,11 +5,12 @@ package netinfo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -88,6 +89,16 @@ func Client(total time.Duration) *http.Client {
 	}
 }
 
+// ReadBody returns the body of resp, cut at limit bytes, and closes it. Any
+// status outside 2xx is an error.
+func ReadBody(resp *http.Response, limit int64) ([]byte, error) {
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, limit))
+}
+
 // DetectPublicIPv4 asks every url and returns the address they report. The
 // address ends up in the signed name record, so no single service decides
 // it: an answer that is not a global IPv4 address is left out, and when the
@@ -105,17 +116,13 @@ func DetectPublicIPv4Note(urls ...string) (ip, note string) {
 	client := Client(20 * time.Second)
 	answers := make(chan string, len(urls))
 	for _, url := range urls {
-		go func(url string) { answers <- fetchIPv4(client, url) }(url)
-	}
-	seen := map[string]bool{}
-	for range urls {
-		if a := <-answers; a != "" {
-			seen[a] = true
-		}
+		go func() { answers <- fetchIPv4(client, url) }()
 	}
 	var found []string
-	for a := range seen {
-		found = append(found, a)
+	for range urls {
+		if a := <-answers; a != "" && !slices.Contains(found, a) {
+			found = append(found, a)
+		}
 	}
 	switch len(found) {
 	case 0:
@@ -123,7 +130,7 @@ func DetectPublicIPv4Note(urls ...string) (ip, note string) {
 	case 1:
 		return found[0], ""
 	}
-	sort.Strings(found)
+	slices.Sort(found)
 	return "", "The services asked reported different addresses: " + strings.Join(found, ", ") + "."
 }
 
@@ -139,11 +146,7 @@ func fetchIPv4(client *http.Client, url string) string {
 	if err != nil {
 		return ""
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return ""
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 64))
+	b, err := ReadBody(resp, 64)
 	if err != nil {
 		return ""
 	}

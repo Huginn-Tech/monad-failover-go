@@ -7,9 +7,9 @@
 package foundation
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
-	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -22,7 +22,7 @@ import (
 // SeqSaneMax is the largest sequence that survives a JSON double intact.
 const SeqSaneMax = 9007199254740991
 
-const maxBody = 33554432 // 32 MiB cap on the snapshot body
+const maxBody = 32 << 20 // a snapshot cut here is refused as incomplete JSON
 
 // Result is a usable sequence from the snapshot, with the entry's name so
 // the plan can say which validator the imported keys belong to.
@@ -103,17 +103,13 @@ func normKey(k string) string {
 	return strings.TrimPrefix(strings.ToLower(k), "0x")
 }
 
-// Fetch downloads the snapshot for network from base. "" body means failure.
+// Fetch downloads the snapshot for network from base.
 func Fetch(base, network string) ([]byte, error) {
 	resp, err := netinfo.Client(30 * time.Second).Get(base + "/" + network + ".json")
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fmt.Errorf("snapshot returned HTTP %d", resp.StatusCode)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	return netinfo.ReadBody(resp, maxBody)
 }
 
 // Lookup returns the last published sequence for secp, or a short note
@@ -132,43 +128,27 @@ func Lookup(body []byte, fetchErr error, network, secp, bls string, maxAge time.
 		return Result{}, "snapshot unreachable"
 	}
 
-	// A truncated document must not yield a sequence: encoding/json refuses
-	// anything that is not one complete value.
+	// Unmarshal refuses anything that is not one complete value: neither a
+	// truncated document nor one with text after it yields a sequence.
 	var snap snapshot
-	dec := json.NewDecoder(strings.NewReader(string(body)))
-	dec.UseNumber()
-	if err := dec.Decode(&snap); err != nil {
-		return Result{}, "snapshot is not complete JSON"
-	}
-	if _, err := dec.Token(); err != io.EOF {
+	if json.Unmarshal(body, &snap) != nil {
 		return Result{}, "snapshot is not complete JSON"
 	}
 
-	// Both notes quote the document, and every caller prints its note: what
-	// is quoted is made printable and short here, once.
+	// These notes quote the document, and every caller prints its note.
+	shown := func(v string) string { return cmp.Or(ui.Printable(v), "unknown") }
 	if snap.Network != network {
-		n := ui.Printable(snap.Network)
-		if n == "" {
-			n = "unknown"
-		}
-		return Result{}, "snapshot is for '" + n + "', not " + network
+		return Result{}, "snapshot is for '" + shown(snap.Network) + "', not " + network
 	}
 	if chain := rawScalar(snap.ChainID); chain != wantChain {
-		chain = ui.Printable(chain)
-		if chain == "" {
-			chain = "unknown"
-		}
-		return Result{}, "snapshot chain_id is '" + chain + "', expected " + wantChain
+		return Result{}, "snapshot chain_id is '" + shown(chain) + "', expected " + wantChain
 	}
 	fetched := snap.timestamp()
 	if fetched == "" {
 		return Result{}, "snapshot has no usable timestamp"
 	}
 	fe, _ := strconv.ParseInt(fetched, 10, 64)
-	age := now.Unix() - fe
-	if age < 0 {
-		age = 0
-	}
+	age := max(0, now.Unix()-fe)
 	if time.Duration(age)*time.Second > maxAge {
 		return Result{}, fmt.Sprintf("snapshot is %dh old", age/3600)
 	}
@@ -204,11 +184,8 @@ func Lookup(body []byte, fetchErr error, network, secp, bls string, maxAge time.
 	if seqText == "" {
 		return found, NoteNoRecord
 	}
-	if !seqRe.MatchString(seqText) {
-		return found, "sequence out of usable range"
-	}
 	seq, err := strconv.ParseUint(seqText, 10, 64)
-	if err != nil {
+	if err != nil || !seqRe.MatchString(seqText) {
 		return found, "sequence out of usable range"
 	}
 	// The migration needs a sequence above the published one. A published
