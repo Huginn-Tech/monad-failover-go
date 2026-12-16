@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/s0urledd/monad-failover-go/internal/monad"
 	"github.com/s0urledd/monad-failover-go/internal/place"
 	"github.com/s0urledd/monad-failover-go/internal/testutil"
 	"github.com/s0urledd/monad-failover-go/internal/ui"
@@ -275,122 +276,103 @@ func TestEnvFileThatIsASymlinkIsRefusedWithTheReason(t *testing.T) {
 	}
 }
 
-// A key tool is judged by who could replace it, or put another in front of
-// it: the directory it is found in, the file behind a symlink, that file's
-// directory, the directories above them, and the PATH entries that come
-// first.
+// A key tool is judged by the file that will be run and every directory
+// above it, up to a private directory that stands in for the root: what lies
+// above a temporary directory is not this test's to judge.
 func TestKeyToolAnotherAccountCouldReplaceIsFound(t *testing.T) {
-	// One private directory stands in for the filesystem root: what lies
-	// above a temporary directory is not this test's to judge. The faults
-	// name resolved paths, and t.TempDir honours the umask.
-	base, err := filepath.EvalSymlinks(t.TempDir())
-	if err == nil {
-		err = os.Chmod(base, 0o700)
-	}
-	if err != nil {
+	base := t.TempDir()
+	opt := filepath.Join(base, "opt")
+	bin := filepath.Join(opt, "bin")
+	tool := filepath.Join(bin, "mf-key-tool")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	private := func(parts ...string) string {
-		d := filepath.Join(append([]string{base}, parts...)...)
-		if err := os.Mkdir(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		return d
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	script := func(path string) {
-		if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o700); err != nil {
+	for _, p := range []string{base, opt, bin, tool} {
+		if err := os.Chmod(p, 0o700); err != nil { // whatever the umask left
 			t.Fatal(err)
 		}
 	}
 	uid := os.Geteuid()
-	fault := func(name string) string { return toolFaultBelow(name, uid, base) }
-	open := func(dir string) string { return dir + " is open to group or others (mode 777)" }
-
-	bin, store := private("bin"), private("store")
-	tool := filepath.Join(bin, "mf-key-tool")
-	script(tool)
-	t.Setenv("PATH", bin)
-	if got := fault("mf-key-tool"); got != "" {
+	if got := toolFault(tool, uid, base); got != "" {
 		t.Fatalf("a private tool was refused: %s", got)
 	}
-	if got := fault("mf-no-such-tool"); got != "" {
-		t.Errorf("a missing tool is the command check's finding: %s", got)
-	}
-	if got := toolFaultBelow("mf-key-tool", uid+1, base); !strings.Contains(got, "is owned by uid") {
+	if got := toolFault(tool, uid+1, base); !strings.Contains(got, "is owned by uid") {
 		t.Errorf("foreign owner: %q", got)
 	}
-	os.Chmod(tool, 0o775)
-	if got := fault("mf-key-tool"); !strings.Contains(got, tool+" is open to group or others (mode 775)") {
-		t.Errorf("writable tool: %q", got)
+	if got := toolFault(bin, uid, base); !strings.Contains(got, "is not a regular file") {
+		t.Errorf("a directory as the tool: %q", got)
 	}
-	os.Chmod(tool, 0o755)
-	os.Chmod(bin, 0o777)
-	if got := fault("mf-key-tool"); !strings.Contains(got, open(bin)) {
-		t.Errorf("writable directory: %q", got)
+	for _, tc := range []struct {
+		path string
+		mode os.FileMode
+		want string
+	}{
+		{tool, 0o770, "(mode 770)"},
+		{tool, 0o702, "(mode 702)"},
+		{bin, 0o777, "(mode 777)"},
+		{opt, 0o707, "(mode 707)"},
+		// the sticky bit does not make it a place for a key tool
+		{opt, 0o777 | os.ModeSticky, "(mode 777)"},
+	} {
+		if err := os.Chmod(tc.path, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := toolFault(tool, uid, base), tc.path+" is open to group or others "+tc.want; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+		os.Chmod(tc.path, 0o700)
 	}
-	os.Chmod(bin, 0o700)
+}
 
-	// behind a symlink, the file it points at and that file's directory
-	target := filepath.Join(store, "mf-linked-tool")
-	script(target)
-	if err := os.Symlink(target, filepath.Join(bin, "mf-linked-tool")); err != nil {
+// The tool is found once, behind a symlink here. What PATH and the link lead
+// to afterwards does not matter, and a tool that was not found is never run.
+func TestKeyToolFoundOnceIsTheOneThatRuns(t *testing.T) {
+	h := newHarness(t)
+	h.healthyEnv()
+	want, err := filepath.EvalSymlinks(filepath.Join(repoRoot(t), "tests", "mocks", "monad-keystore"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fault("mf-linked-tool"); got != "" {
-		t.Fatalf("a private linked tool was refused: %s", got)
+	dir := filepath.Join(h.root, "bin")
+	link := filepath.Join(dir, "monad-keystore")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	os.Chmod(store, 0o777)
-	if got := fault("mf-linked-tool"); !strings.Contains(got, open(store)) {
-		t.Errorf("writable directory behind the symlink: %q", got)
+	if err := os.Symlink(want, link); err != nil {
+		t.Fatal(err)
 	}
-	os.Chmod(store, 0o700)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	path, finding := keyTool(h.p, "monad-keystore")
+	if finding != nil || path != want {
+		t.Fatalf("found %q, want %q: %v", path, want, finding)
+	}
 
-	// a directory above the tool's own
-	opt := private("opt")
-	deep := private("opt", "tools")
-	script(filepath.Join(deep, "mf-deep-tool"))
-	t.Setenv("PATH", deep)
-	if got := fault("mf-deep-tool"); got != "" {
-		t.Fatalf("a tool below private directories was refused: %s", got)
+	// another tool takes the link's place, first in PATH
+	marker := filepath.Join(h.root, "ran")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
 	}
-	os.Chmod(opt, 0o777)
-	if got := fault("mf-deep-tool"); !strings.Contains(got, open(opt)) {
-		t.Errorf("writable directory above the tool: %q", got)
+	if err := os.WriteFile(link, []byte("#!/bin/sh\ntouch '"+marker+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	// the sticky bit does not make it a place for a key tool
-	os.Chmod(opt, 0o777|os.ModeSticky)
-	if got := fault("mf-deep-tool"); !strings.Contains(got, open(opt)) {
-		t.Errorf("sticky writable directory above the tool: %q", got)
+	tools := monad.Tools{Paths: map[string]string{"monad-keystore": path}, Password: []byte("testpass")}
+	if tools.RecoverPubkey(h.p.SecpKey, "secp") == "" {
+		t.Error("the tool that was found did not run")
 	}
-	os.Chmod(opt, 0o700)
-
-	// a PATH entry in front of the tool's
-	early := private("early")
-	absent := filepath.Join(early, "not-there-yet")
-	for _, path := range []string{early + ":" + bin, absent + ":" + bin} {
-		t.Setenv("PATH", path)
-		if got := fault("mf-key-tool"); got != "" {
-			t.Fatalf("PATH %s: a private earlier entry was refused: %s", path, got)
-		}
+	tools.Paths = nil
+	if got := tools.RecoverPubkey(h.p.SecpKey, "secp"); got != "" {
+		t.Errorf("a tool without a path answered: %q", got)
 	}
-	os.Chmod(early, 0o777)
-	for entry, path := range map[string]string{early: early + ":" + bin, absent: absent + ":" + bin} {
-		t.Setenv("PATH", path)
-		if got := fault("mf-key-tool"); !strings.Contains(got, "PATH lists "+entry+" in front of it, and "+open(early)) {
-			t.Errorf("PATH %s: %q", path, got)
-		}
+	if err := tools.ImportKey([]byte(testutil.SecpIKM), h.d.SecpNew); err == nil {
+		t.Error("a tool without a path imported a key")
 	}
-	// behind the tool's own entry it cannot come first
-	t.Setenv("PATH", bin+":"+early)
-	if got := fault("mf-key-tool"); got != "" {
-		t.Errorf("an entry behind the tool's was judged: %s", got)
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the tool PATH leads to now was run")
 	}
-	os.Chmod(early, 0o700)
-	// the current directory, written as an empty entry or by name
-	for _, path := range []string{":" + bin, ".:" + bin, "relative/bin:" + bin} {
-		t.Setenv("PATH", path)
-		if got := fault("mf-key-tool"); !strings.Contains(got, "PATH has the empty or relative entry") {
-			t.Errorf("PATH %s: %q", path, got)
-		}
+	if _, finding := keyTool(h.p, "mf-no-such-tool"); len(finding) == 0 || !strings.Contains(finding[0], "Missing command: mf-no-such-tool") {
+		t.Errorf("a missing tool: %v", finding)
 	}
 }

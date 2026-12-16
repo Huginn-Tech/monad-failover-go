@@ -58,146 +58,71 @@ func accessFault(path string, uid int, mask os.FileMode) string {
 // monad-keystore the IKM as well.
 var keyTools = []string{"monad-keystore", "monad-sign-name-record"}
 
-// toolFault looks a key tool up the way exec will and says what would let
-// an account other than uid replace it, or put another one in front of it:
-// the directory it is found in, the file behind any symlink, that file's
-// directory, any directory above those, and any PATH entry that comes
-// first. "" when nothing does, and when the tool is missing, which the
-// command check reports.
-func toolFault(name string, uid int) string { return toolFaultBelow(name, uid, "/") }
+// keyTool looks a key tool up in PATH once and returns the real path of the
+// file found, for every later call to run, or the finding that forbids using
+// it. Neither PATH nor a symlink is consulted after this. The file is judged
+// as root only: the test suite's stand-ins live in the repository.
+func keyTool(p paths.Paths, name string) (path string, finding []string) {
+	path, err := exec.LookPath(name)
+	if err == nil {
+		path, err = filepath.Abs(path)
+	}
+	if err == nil {
+		path, err = filepath.EvalSymlinks(path)
+	}
+	if err != nil {
+		return "", []string{"Missing command: " + name + " (" + err.Error() + ")"}
+	}
+	if p.EUID != 0 || p.Sandbox {
+		return path, nil
+	}
+	if fault := toolFault(path, 0, "/"); fault != "" {
+		return "", []string{
+			name + " could be replaced by an account other than root: " + fault + ".",
+			"It receives the keystore password and the validator's secret keys. The file and",
+			"every directory above it have to be root-owned and not writable by group or",
+			"others (chown root:root, chmod go-w).",
+		}
+	}
+	return path, nil
+}
 
-// toolFaultBelow is toolFault with the directory at which the walks towards
-// the root end. It is "/" outside the test suite, whose own directories sit
-// under a temporary one it cannot answer for.
-func toolFaultBelow(name string, uid int, top string) string {
-	hit, err := exec.LookPath(name)
-	if err != nil {
-		return ""
+// toolFault says what would let an account other than uid replace the file
+// at path, a path without symlinks; "" when nothing does. Whoever can write
+// to a directory above it can move the tree aside and put another in its
+// place, so each one counts up to top, a sticky one such as /tmp too. top is
+// "/" outside the test suite.
+func toolFault(path string, uid int, top string) string {
+	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+		return path + " is not a regular file"
 	}
-	found := hit
-	if abs, err := filepath.Abs(found); err == nil {
-		found = abs
-	}
-	target, err := filepath.EvalSymlinks(found)
-	if err != nil {
-		return found + " cannot be resolved: " + err.Error()
-	}
-	for _, p := range []string{filepath.Dir(found), target, filepath.Dir(target)} {
+	for p := path; ; p = filepath.Dir(p) {
 		if fault := accessFault(p, uid, 0o022); fault != "" {
 			return fault
 		}
-	}
-	// Whoever can write to a directory above the tool can move the tree it
-	// sits in aside and put another in its place. That includes a sticky
-	// directory such as /tmp: a key tool does not belong under one.
-	for _, dir := range []string{filepath.Dir(found), filepath.Dir(target)} {
-		if fault := chainFault(dir, uid, top); fault != "" {
-			return fault
-		}
-	}
-	return earlierPathFault(name, hit, uid, top)
-}
-
-// chainFault applies accessFault to dir and to every directory above it, up
-// to top.
-func chainFault(dir string, uid int, top string) string {
-	for {
-		if fault := accessFault(dir, uid, 0o022); fault != "" {
-			return fault
-		}
-		parent := filepath.Dir(dir)
-		if dir == top || parent == dir {
+		if p == top || p == "/" {
 			return ""
 		}
-		dir = parent
 	}
 }
 
-// earlierPathFault looks at the PATH entries in front of the one the tool
-// was found in, hit being what the lookup returned. exec resolves the name
-// again on every call, so a directory there that another account can write
-// to, or can create, lets that account put its own tool first between this
-// check and the exec. An empty or relative entry is the current directory,
-// wherever the run happens to be started.
-func earlierPathFault(name, hit string, uid int, top string) string {
-	for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
-		if !filepath.IsAbs(entry) {
-			return fmt.Sprintf("PATH has the empty or relative entry %q in front of it", ui.PrintableN(entry, 200))
-		}
-		if filepath.Join(entry, name) == hit {
-			return ""
-		}
-		// What is not there yet can be created by whoever can write above it.
-		dir := filepath.Clean(entry)
-		for {
-			if _, err := os.Stat(dir); err == nil {
-				break
+// findKeyTools is the live run's stop for a key tool that is missing or
+// replaceable. A resume into a begun cutover is stopped as well: what is
+// left to do there still hands the password to these tools.
+func (r *Run) findKeyTools() error {
+	r.tools.Paths = map[string]string{}
+	for _, name := range keyTools {
+		path, f := keyTool(r.p, name)
+		if f != nil {
+			next := "Nothing has been changed. Fix it, then re-run."
+			if r.st.Get("cutover_started") == "1" {
+				next = "The cutover had already begun; nothing more was changed. Fix it, then run: " + r.opt.Argv0 + " --resume"
 			}
-			parent := filepath.Dir(dir)
-			if parent == dir {
-				break
-			}
-			dir = parent
+			return ui.Die(f[0], append(f[1:], next)...)
 		}
-		chains := []string{dir}
-		if resolved, err := filepath.EvalSymlinks(dir); err == nil && resolved != dir {
-			chains = append(chains, resolved)
-		}
-		for _, from := range chains {
-			if fault := chainFault(from, uid, top); fault != "" {
-				return "PATH lists " + ui.PrintableN(entry, 200) + " in front of it, and " + fault
-			}
-		}
-	}
-	return ""
-}
-
-// toolFinding is the refusal for the first key tool another account could
-// replace; nil when there is none. The tools are found through root's PATH
-// and handed the secrets, so whoever can swap one receives them. As root
-// only: the test suite's stand-ins live in the repository.
-func toolFinding(p paths.Paths) []string {
-	if p.EUID != 0 || p.Sandbox {
-		return nil
-	}
-	for _, tool := range keyTools {
-		if fault := toolFault(tool, 0); fault != "" {
-			return []string{
-				tool + " could be replaced by an account other than root: " + fault + ".",
-				"This run hands it the keystore password and the validator's secret keys;",
-				"a tool another account can replace would receive them.",
-				"The tool, its directory and every directory above it have to be root-owned and",
-				"not writable by group or others (chown root:root, chmod go-w), and so does every",
-				"PATH entry in front of the tool's: take out of PATH what is not.",
-			}
-		}
+		r.tools.Paths[name] = path
 	}
 	return nil
-}
-
-// checkKeyTools is the live run's stop for a replaceable key tool. A resume
-// into a begun cutover is stopped as well: what is left to do there still
-// hands the password to these tools, and the fix is one chown or chmod.
-func (r *Run) checkKeyTools() error {
-	f := toolFinding(r.p)
-	if f == nil {
-		return nil
-	}
-	next := "Nothing has been changed. Fix it, then re-run."
-	if r.st.Get("cutover_started") == "1" {
-		next = "The cutover had already begun; nothing more was changed. Fix it, then run: " + r.opt.Argv0 + " --resume"
-	}
-	return ui.Die(f[0], append(f[1:], next)...)
-}
-
-// dryRunKeyTools reports the same finding as a failed check.
-func dryRunKeyTools(c *ui.Console, p paths.Paths) int {
-	f := toolFinding(p)
-	if f == nil {
-		return 0
-	}
-	crossLines(c, f)
-	return 1
 }
 
 // ── the keystore password ────────────────────────────────────────────
@@ -282,7 +207,7 @@ func (r *Run) checkOwnKeystores() error {
 
 // dryRunPassword is the dry run's reading of .env: the value must be usable
 // and must open the node's own keystores. Returns the number of failures.
-func dryRunPassword(c *ui.Console, p paths.Paths) int {
+func dryRunPassword(c *ui.Console, p paths.Paths, tools monad.Tools) int {
 	pw := nodeconf.LoadKeystorePassword(p.EnvFile)
 	defer ui.Zero(pw)
 	if len(pw) == 0 {
@@ -294,12 +219,13 @@ func dryRunPassword(c *ui.Console, p paths.Paths) int {
 		return 1
 	}
 	c.OK("KEYSTORE_PASSWORD set")
-	// A missing or replaceable tool is already a finding, and the second
-	// must not be handed the password to find out more.
-	if !monad.Have("monad-keystore") || toolFinding(p) != nil {
+	// A missing or replaceable tool is already a finding and has no path: it
+	// is not handed the password to find out more.
+	if tools.Paths["monad-keystore"] == "" {
 		return 0
 	}
-	if f := ownKeystoreFinding(monad.Tools{Password: pw, EnvFile: p.EnvFile}, p); f != nil {
+	tools.Password, tools.EnvFile = pw, p.EnvFile
+	if f := ownKeystoreFinding(tools, p); f != nil {
 		crossLines(c, f)
 		return 1
 	}

@@ -52,20 +52,28 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	fails, warns := 0, 0
 
 	c.Step("REQUIRED COMMANDS")
-	for _, cmd := range []string{"systemctl", "monad-keystore", "monad-sign-name-record"} {
-		if monad.Have(cmd) {
-			c.OK(cmd)
-		} else {
-			c.Cross("missing: " + cmd)
+	if monad.Have("systemctl") {
+		c.OK("systemctl")
+	} else {
+		c.Cross("Missing command: systemctl")
+		fails++
+	}
+	tools := monad.Tools{Paths: map[string]string{}}
+	for _, name := range keyTools {
+		path, f := keyTool(p, name)
+		if f != nil {
+			crossLines(c, f)
 			fails++
+			continue
 		}
+		tools.Paths[name] = path
+		c.OK(name + ": " + path)
 	}
 	if monad.Have("monad-status") {
 		c.OK("monad-status")
 	} else {
 		c.Println("  monad-status not installed; sync is checked over RPC instead")
 	}
-	fails += dryRunKeyTools(c, p)
 
 	c.Step("FILES & ENVIRONMENT")
 	if _, err := os.Stat(p.NodeToml); err == nil {
@@ -80,7 +88,7 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	}
 	if _, err := os.Stat(p.EnvFile); err == nil {
 		c.OK(".env")
-		fails += dryRunPassword(c, p)
+		fails += dryRunPassword(c, p, tools)
 	} else {
 		c.Cross("missing: " + p.EnvFile)
 		fails++

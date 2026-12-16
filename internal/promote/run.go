@@ -182,12 +182,10 @@ func (r *Run) Promote() error {
 	}
 	r.c.Header(r.opt.Version)
 
-	for _, cmd := range []string{"systemctl", "monad-keystore", "monad-sign-name-record"} {
-		if !monad.Have(cmd) {
-			return ui.Die("Missing command: " + cmd)
-		}
+	if !monad.Have("systemctl") {
+		return ui.Die("Missing command: systemctl")
 	}
-	if err := r.checkKeyTools(); err != nil {
+	if err := r.findKeyTools(); err != nil {
 		return err
 	}
 	if _, err := os.Stat(r.p.NodeToml); err != nil {
@@ -212,7 +210,7 @@ func (r *Run) Promote() error {
 		return r.noPassword()
 	}
 	defer ui.Zero(pw)
-	r.tools = monad.Tools{Password: pw, EnvFile: r.p.EnvFile}
+	r.tools.Password, r.tools.EnvFile = pw, r.p.EnvFile
 	if err := r.checkOwnKeystores(); err != nil {
 		return err
 	}
