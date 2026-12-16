@@ -18,7 +18,7 @@ func TestApply(t *testing.T) {
 	if lim.Cur != 0 || lim.Max != 0 {
 		t.Errorf("core limit %+v", lim)
 	}
-	if Dumpable() != 0 {
-		t.Errorf("dumpable = %d", Dumpable())
+	if v, _, _ := syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_GET_DUMPABLE, 0, 0); v != 0 {
+		t.Errorf("dumpable = %d", v)
 	}
 }

@@ -33,43 +33,33 @@ func Exposed() ([]int, error) {
 		return nil, err
 	}
 	defer f4.Close()
-	var r6 io.Reader
 	f6, err := os.Open(procNetTCP6)
-	switch {
-	case err == nil:
-		defer f6.Close()
-		r6 = f6
-	case !os.IsNotExist(err):
+	if os.IsNotExist(err) {
+		return exposedFrom(f4)
+	}
+	if err != nil {
 		return nil, err
 	}
-	return exposedFrom(f4, r6)
+	defer f6.Close()
+	return exposedFrom(f4, f6)
 }
 
-func exposedFrom(tcp4, tcp6 io.Reader) ([]int, error) {
+func exposedFrom(tables ...io.Reader) ([]int, error) {
 	listening := map[int]bool{}
-	scan := func(r io.Reader) error {
-		if r == nil {
-			return nil
-		}
-		sc := bufio.NewScanner(r)
+	for _, table := range tables {
+		sc := bufio.NewScanner(table)
 		for sc.Scan() {
 			f := strings.Fields(sc.Text())
 			if len(f) < 4 || f[3] != "0A" { // 0A = LISTEN
 				continue
 			}
-			ip, port, ok := parseLocal(f[1])
-			if !ok || ip.IsLoopback() {
-				continue
+			if ip, port, ok := parseLocal(f[1]); ok && !ip.IsLoopback() {
+				listening[port] = true
 			}
-			listening[port] = true
 		}
-		return sc.Err()
-	}
-	if err := scan(tcp4); err != nil {
-		return nil, err
-	}
-	if err := scan(tcp6); err != nil {
-		return nil, err
+		if err := sc.Err(); err != nil {
+			return nil, err
+		}
 	}
 	var out []int
 	for _, p := range Ports {

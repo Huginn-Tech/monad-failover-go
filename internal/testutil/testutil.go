@@ -4,6 +4,7 @@
 package testutil
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -41,39 +42,23 @@ type SnapshotOpts struct {
 	Truncate bool   // cut off after the target object closes
 	Seq      string // default 7
 	Secp     string // default MockSecp
-	Bls      string // default MockBls
 }
 
 // Snapshot renders a validator snapshot document.
 func Snapshot(o SnapshotOpts) string {
-	net := o.Network
-	if net == "" {
-		net = "testnet"
+	net := cmp.Or(o.Network, "testnet")
+	chain := "10143"
+	if net == "mainnet" {
+		chain = "143"
 	}
-	chain := o.ChainID
-	if chain == "" {
-		if net == "mainnet" {
-			chain = "143"
-		} else {
-			chain = "10143"
-		}
-	}
+	chain = cmp.Or(o.ChainID, chain)
 	epoch := time.Now().Unix()
 	if o.Stale {
 		epoch -= 864000
 	}
-	seq := o.Seq
-	if seq == "" {
-		seq = "7"
-	}
-	secp := o.Secp
-	if secp == "" {
-		secp = MockSecp
-	}
-	bls := o.Bls
-	if bls == "" {
-		bls = MockBls
-	}
+	seq := cmp.Or(o.Seq, "7")
+	secp := cmp.Or(o.Secp, MockSecp)
+	bls := MockBls
 	if o.BadBLS {
 		bls = OtherBls
 	}

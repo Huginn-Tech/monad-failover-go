@@ -99,3 +99,18 @@ func TestRestoreTerminalWithoutTTY(t *testing.T) {
 	c.RestoreTerminal()
 	c.RestoreTerminal()
 }
+
+// A typed secret is gone from the read-ahead once it has been handed over,
+// and what was read behind it is still there.
+func TestConsumedInputIsZeroed(t *testing.T) {
+	c, _, _ := console(t, "topsecret\nnext")
+	if s, err := c.AskHidden("x"); err != nil || string(s) != "topsecret" {
+		t.Fatalf("AskHidden: %q %v", s, err)
+	}
+	if held := c.in.buf[:cap(c.in.buf)]; bytes.Contains(held, []byte("secret")) {
+		t.Error("the buffer still holds the secret")
+	}
+	if v, err := c.Ask("y"); err != nil || v != "next" {
+		t.Errorf("last line without a terminator: %q %v", v, err)
+	}
+}

@@ -252,48 +252,6 @@ func TestTomlGet(t *testing.T) {
 	}
 }
 
-func TestSanitizePlaceholders(t *testing.T) {
-	p := write(t, "node.toml", fixture)
-	if err := SanitizePlaceholders(p); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := os.ReadFile(p)
-	s := string(got)
-	for _, want := range []string{
-		`self_address = "0.0.0.0:8000"`,
-		`self_name_record_sig = "` + strings.Repeat("0", 130) + `"`,
-		"self_record_seq_num = 0",
-	} {
-		if !strings.Contains(s, want) {
-			t.Errorf("missing %q in:\n%s", want, s)
-		}
-	}
-	// real values are left alone
-	real := strings.NewReplacer(`"<IP>:<PORT>"`, `"1.2.3.4:8000"`, `"<NAME_RECORD_SIG>"`, `"abcd"`).Replace(fixture)
-	p2 := write(t, "node.toml", real)
-	if err := SanitizePlaceholders(p2); err != nil {
-		t.Fatal(err)
-	}
-	got2, _ := os.ReadFile(p2)
-	if string(got2) != real {
-		t.Errorf("real values changed:\n%s", got2)
-	}
-}
-
-func TestMissingConfigFlags(t *testing.T) {
-	p := write(t, "node.toml", fixture)
-	if got := MissingConfigFlags(p); strings.Join(got, " ") != "enable_publisher enable_client expand_to_group" {
-		t.Errorf("all false: %v", got)
-	}
-	all := strings.NewReplacer("enable_publisher = false", "enable_publisher = true",
-		"enable_client = false", "enable_client = true",
-		"expand_to_group = false", "expand_to_group = true").Replace(fixture)
-	p = write(t, "node.toml", all)
-	if got := MissingConfigFlags(p); len(got) != 0 {
-		t.Errorf("all true: %v", got)
-	}
-}
-
 func TestRootValueCommentsQuotesAndDuplicates(t *testing.T) {
 	addr := "0x" + strings.Repeat("a", 40)
 	for _, value := range []string{`"` + addr + `" # rewards`, "'" + addr + "' # rewards"} {
@@ -333,7 +291,7 @@ func TestConfigFilesBehindASymlinkAreNotRead(t *testing.T) {
 		t.Errorf("missing .env: %q", got)
 	}
 
-	toml := write(t, "node.toml", "beneficiary = \"0xabc\"\nenable_publisher = true\nenable_client = true\nexpand_to_group = true\n")
+	toml := write(t, "node.toml", "beneficiary = \"0xabc\"\n")
 	tomlLink := toml + ".link"
 	if err := os.Symlink(toml, tomlLink); err != nil {
 		t.Fatal(err)
@@ -346,8 +304,5 @@ func TestConfigFilesBehindASymlinkAreNotRead(t *testing.T) {
 	}
 	if _, err := ReadValue(tomlLink, "beneficiary", ""); err == nil || errors.Is(err, ErrMissing) {
 		t.Errorf("ReadValue through a symlink: %v", err)
-	}
-	if got := MissingConfigFlags(tomlLink); len(got) != 3 {
-		t.Errorf("flags were read through a symlink: %v", got)
 	}
 }

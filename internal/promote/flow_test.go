@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -80,7 +81,7 @@ func newHarness(t *testing.T) *harness {
 		SyncWait:         0,
 		FoundationMaxAge: 86400 * time.Second,
 	}
-	h.d = state.Resolve(true, filepath.Join(root, "var", "lib", "monad-failover"))
+	h.d = state.Resolve(filepath.Join(root, "var", "lib", "monad-failover"))
 	os.MkdirAll(h.p.ConfigDir, 0o755)
 	// the tool creates its backup root itself; a dry run must not
 	h.keys = filepath.Join(root, "validator-backups")
@@ -903,7 +904,9 @@ func TestMaskThatDoesNotTakeEffectStopsBeforeSwap(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "Could not mask monad-bft — refusing to start the swap.", "Nothing has been changed.")
+	expect(t, out, "Could not mask monad-bft — refusing to start the swap.",
+		"This attempt has stopped no service and placed no file.", "monad-failover --resume")
+	reject(t, out, "Nothing has been changed.")
 	if strings.Contains(h.mockLog(), "systemctl stop") {
 		t.Error("services stopped without a mask")
 	}
@@ -1019,7 +1022,7 @@ func TestFoundationNoRecordIsNotTreatedAsZero(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "no name record published for this key yet", "usual for a validator outside the active set",
+	expect(t, out, "no name record published for this key yet",
 		"seq_num for this migration: 1", "snapshot     MockVal, no name record published (outside the active set)", "VALIDATOR PROMOTION COMPLETE")
 	reject(t, out, "Last published sequence")
 }
@@ -1148,7 +1151,7 @@ func TestExplicitZeroBeneficiaryWarns(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "You entered the ZERO address.", "The beneficiary is the ZERO address: this validator will have no beneficiary set.")
+	expect(t, out, "The beneficiary is the ZERO address: this validator will have no beneficiary set.")
 }
 
 func TestInvalidNodeNameAbortsBeforeServiceChanges(t *testing.T) {
@@ -1226,7 +1229,6 @@ func TestPublicIPOverrideIsSigned(t *testing.T) {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	expect(t, out, "Public IP: 203.0.113.42 (flag)",
-		"--public-ip 203.0.113.42 differs from the address this host reports: 198.51.100.99",
 		"public ip    203.0.113.42 (flag; host reports 198.51.100.99)",
 		"--public-ip differs from the address this host reports. Peers must reach this node at 203.0.113.42.")
 	if !tomlIn(h.read(h.p.NodeToml), "peer_discovery", "self_address", `"203.0.113.42:8000"`) {
@@ -1438,8 +1440,7 @@ func TestKeysNotInSnapshotAreFlaggedInThePlan(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "These keys are not in the Foundation snapshot for testnet.",
-		"snapshot     not listed for testnet (outside the active set?)",
+	expect(t, out, "snapshot     not listed for testnet (outside the active set?)",
 		"The Foundation snapshot does not list these keys. Check that the backups belong to this validator.",
 		"VALIDATOR PROMOTION COMPLETE")
 }
@@ -1847,17 +1848,17 @@ func TestExportIgnoresPredictablePartialSymlink(t *testing.T) {
 	}
 }
 
-func TestDryRunCountsConfigWarnings(t *testing.T) {
+func TestDryRunCountsWarnings(t *testing.T) {
 	h := newHarness(t)
 	h.healthyEnv()
-	code, out := h.dryRun(h.keys)
+	// Without --backup-dir there is one warning; every one shown must count.
+	code, out := h.dryRun("")
 	if code != 0 {
 		t.Fatal(out)
 	}
-	// Fixture flags are false; every displayed warning must contribute.
 	re := regexp.MustCompile(`([0-9]+) warning\(s\)`)
 	matches := re.FindStringSubmatch(out)
-	if len(matches) != 2 || matches[1] == "0" {
+	if len(matches) != 2 || matches[1] == "0" || matches[1] != strconv.Itoa(strings.Count(out, "⚠")) {
 		t.Fatalf("warning not counted: %s", out)
 	}
 }
@@ -2031,15 +2032,14 @@ func TestChainIDMustAgreeWithNetworkName(t *testing.T) {
 	}
 }
 
-func TestNonPublicOverrideAddressIsWarnedAtSigningAndInThePlan(t *testing.T) {
+func TestNonPublicOverrideAddressIsWarnedInThePlan(t *testing.T) {
 	h := newHarness(t)
 	h.healthyEnv()
 	code, out := h.run(normalStdin(beneficiary, nodeName, "8"), Options{KeySourceDir: h.keys, PublicIP: "10.0.0.5"})
 	if code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "10.0.0.5 is not a public address (private, loopback or reserved range).",
-		"10.0.0.5 is not a public address. Peers on the internet cannot reach the node there.", "VALIDATOR PROMOTION COMPLETE")
+	expect(t, out, "10.0.0.5 is not a public address. Peers on the internet cannot reach the node there.", "VALIDATOR PROMOTION COMPLETE")
 	h3 := newHarness(t)
 	h3.healthyEnv()
 	if _, out := h3.normalRun(); strings.Contains(out, "is not a public address") {
@@ -2261,7 +2261,7 @@ func TestWritableAncestorIsFoundByTheDryRun(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("live exit %d:\n%s", code, out)
 	}
-	expect(t, out, "Cannot use log directory", optMonad+" is writable by other users (mode 775)", "Or point LOG_DIR at a root-only directory. Nothing has been changed.")
+	expect(t, out, "Cannot use log directory", optMonad+" is writable by other users (mode 775)", "Or point LOG_DIR at a root-only directory.", "Nothing has been changed.")
 	h.assertServicesUntouched()
 	if h.stateExists() {
 		t.Error("state written")
@@ -2502,8 +2502,8 @@ func TestPublishedLayoutResumesAfterSignerFailure(t *testing.T) {
 	if code, out := h.run(interruptAtPlan(beneficiary, nodeName, "8"), h.normalOpts()); code != 1 || !strings.Contains(out, "monad-sign-name-record failed.") {
 		t.Fatalf("setup:\n%s", out)
 	}
-	// the placeholder was made well-formed in its own layout, not the other
-	if staged := h.read(h.d.TomlNew); !strings.Contains(staged, `self_address = "0.0.0.0"`) || strings.Contains(staged, "0.0.0.0:8000") {
+	// nothing is written over the placeholder before there is a record
+	if staged := h.read(h.d.TomlNew); !strings.Contains(staged, `self_address = "<IP>"`) {
 		t.Fatalf("staged address:\n%s", staged)
 	}
 	os.Unsetenv("MOCK_SIGNER_FAIL")

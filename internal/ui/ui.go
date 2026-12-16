@@ -91,36 +91,31 @@ func newLineReader(f *os.File) *lineReader {
 func (l *lineReader) readLine() ([]byte, error) {
 	for {
 		if i := bytes.IndexByte(l.buf, '\n'); i >= 0 {
-			line := make([]byte, i)
-			copy(line, l.buf[:i])
-			l.consume(i + 1)
-			return bytes.TrimSuffix(line, []byte("\r")), nil
+			return l.take(i, i+1), nil
 		}
 		if l.eof {
 			if len(l.buf) == 0 {
 				return nil, io.EOF
 			}
-			line := make([]byte, len(l.buf))
-			copy(line, l.buf)
-			l.consume(len(l.buf))
-			return bytes.TrimSuffix(line, []byte("\r")), nil
+			return l.take(len(l.buf), len(l.buf)), nil
 		}
 		if len(l.buf) == cap(l.buf) {
 			return nil, errors.New("input line too long")
 		}
 		n, err := l.f.Read(l.buf[len(l.buf):cap(l.buf)])
 		l.buf = l.buf[:len(l.buf)+n]
-		if err != nil {
-			l.eof = true
-		}
+		l.eof = err != nil
 	}
 }
 
-// consume drops the first n bytes, zeroing what they held.
-func (l *lineReader) consume(n int) {
-	rest := copy(l.buf, l.buf[n:])
-	Zero(l.buf[rest:len(l.buf)])
+// take copies out the first n bytes and drops the first used ones from the
+// buffer, zeroing what they held.
+func (l *lineReader) take(n, used int) []byte {
+	line := bytes.Clone(l.buf[:n])
+	rest := copy(l.buf, l.buf[used:])
+	Zero(l.buf[rest:])
 	l.buf = l.buf[:rest]
+	return bytes.TrimSuffix(line, []byte("\r"))
 }
 
 // Tee adds w as a second destination for both streams. Used once the run log
@@ -188,65 +183,42 @@ func (c *Console) Report(err error) {
 	}
 }
 
-// ErrNoInput is returned when a prompt hits end of input.
-var ErrNoInput = errors.New("no input available for prompt")
-
-func (c *Console) readLineBytes() ([]byte, error) {
+func (c *Console) readLine() ([]byte, error) {
 	if c.in == nil {
-		return nil, ErrNoInput
+		return nil, io.EOF
 	}
-	line, err := c.in.readLine()
-	if err != nil {
-		return nil, ErrNoInput
-	}
-	return line, nil
+	return c.in.readLine()
 }
 
-func (c *Console) readLine() (string, error) {
-	b, err := c.readLineBytes()
+// question is how every prompt but AskRaw's looks: "  ? text › ".
+func question(text string) string { return "  " + Cyan + "?" + Reset + " " + text + " › " }
+
+// ask prints prompt and returns the line typed. End of input is an error that
+// names label: a required answer cannot be defaulted silently.
+func (c *Console) ask(prompt, label string) (string, error) {
+	fmt.Fprint(c.Out, prompt)
+	line, err := c.readLine()
 	if err != nil {
-		return "", err
+		fmt.Fprintln(c.Out)
+		return "", Die("Input ended while waiting for: " + label)
 	}
-	return string(b), nil
+	return string(line), nil
+}
+
+// Ask prints "  ? label › " and returns the line typed.
+func (c *Console) Ask(label string) (string, error) { return c.ask(question(label), label) }
+
+// AskRaw prints the label verbatim and returns the line typed.
+func (c *Console) AskRaw(label string) (string, error) {
+	return c.ask(label, strings.TrimSpace(label))
 }
 
 // ConfirmYN prints "  ? prompt (y/N) › " and returns true for y/yes.
 // End of input counts as "no".
 func (c *Console) ConfirmYN(prompt string) bool {
-	fmt.Fprintf(c.Out, "  %s?%s %s (y/N) › ", Cyan, Reset, prompt)
-	ans, err := c.readLine()
-	if err != nil {
-		fmt.Fprintln(c.Out)
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(ans)) {
-	case "y", "yes":
-		return true
-	}
-	return false
-}
-
-// Ask prints "  ? label › " and returns the line typed. End of input is an
-// error: a required answer cannot be defaulted silently.
-func (c *Console) Ask(label string) (string, error) {
-	fmt.Fprintf(c.Out, "  %s?%s %s › ", Cyan, Reset, label)
-	ans, err := c.readLine()
-	if err != nil {
-		fmt.Fprintln(c.Out)
-		return "", Die("Input ended while waiting for: " + label)
-	}
-	return ans, nil
-}
-
-// AskRaw prints the label verbatim and returns the line typed.
-func (c *Console) AskRaw(label string) (string, error) {
-	fmt.Fprint(c.Out, label)
-	ans, err := c.readLine()
-	if err != nil {
-		fmt.Fprintln(c.Out)
-		return "", Die("Input ended while waiting for: " + strings.TrimSpace(label))
-	}
-	return ans, nil
+	ans, err := c.Ask(prompt + " (y/N)")
+	ans = strings.ToLower(strings.TrimSpace(ans))
+	return err == nil && (ans == "y" || ans == "yes")
 }
 
 // InputIsTerminal reports whether the prompts read from a terminal. Only
@@ -258,7 +230,7 @@ func (c *Console) InputIsTerminal() bool { return c.isTTY }
 // nothing: a live run asks InputIsTerminal first and refuses. The value is
 // returned as bytes so the caller can zero it after use.
 func (c *Console) AskHidden(label string) ([]byte, error) {
-	fmt.Fprintf(c.Out, "  %s?%s %s › ", Cyan, Reset, label)
+	fmt.Fprint(c.Out, question(label))
 	if c.isTTY {
 		r, err := disableEcho(c.inFd)
 		if err != nil {
@@ -268,7 +240,7 @@ func (c *Console) AskHidden(label string) ([]byte, error) {
 		c.restore = r
 		c.mu.Unlock()
 	}
-	ans, err := c.readLineBytes()
+	ans, err := c.readLine()
 	c.RestoreTerminal()
 	fmt.Fprintln(c.Out)
 	if err != nil {
@@ -291,13 +263,17 @@ func (c *Console) RestoreTerminal() {
 
 // ── terminal echo control (linux) ────────────────────────────────────
 
-func isTerminal(fd int) bool {
-	if fd < 0 {
-		return false
+// termios gets (TCGETS) or sets (TCSETS) the terminal attributes of fd.
+func termios(fd int, request uintptr, t *syscall.Termios) error {
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), request, uintptr(unsafe.Pointer(t))); e != 0 {
+		return e
 	}
+	return nil
+}
+
+func isTerminal(fd int) bool {
 	var t syscall.Termios
-	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), uintptr(syscall.TCGETS), uintptr(unsafe.Pointer(&t)))
-	return e == 0
+	return termios(fd, syscall.TCGETS, &t) == nil
 }
 
 // The ioctl that discards terminal input not yet read, and its argument for
@@ -310,16 +286,16 @@ const (
 
 func disableEcho(fd int) (func(), error) {
 	var old syscall.Termios
-	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), uintptr(syscall.TCGETS), uintptr(unsafe.Pointer(&old))); e != 0 {
-		return nil, e
+	if err := termios(fd, syscall.TCGETS, &old); err != nil {
+		return nil, err
 	}
 	cur := old
 	cur.Lflag &^= syscall.ECHO
-	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), uintptr(syscall.TCSETS), uintptr(unsafe.Pointer(&cur))); e != 0 {
-		return nil, e
+	if err := termios(fd, syscall.TCSETS, &cur); err != nil {
+		return nil, err
 	}
 	return func() {
-		syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), uintptr(syscall.TCSETS), uintptr(unsafe.Pointer(&old)))
+		_ = termios(fd, syscall.TCSETS, &old)
 		// Whatever was pasted after the line just read is still queued in
 		// the terminal. If the run stops now, say on a rejected IKM, those
 		// lines would be typed into root's shell, echoed and kept in its
@@ -331,11 +307,7 @@ func disableEcho(fd int) (func(), error) {
 
 // Zero overwrites a secret buffer. Go cannot promise no copy exists elsewhere
 // (SECURITY.md says so plainly); this removes the one we hold.
-func Zero(b []byte) {
-	for i := range b {
-		b[i] = 0
-	}
-}
+func Zero(b []byte) { clear(b) }
 
 // Printable makes a string from an external source (a snapshot, a config
 // file) safe to print: control characters and anything unprintable are

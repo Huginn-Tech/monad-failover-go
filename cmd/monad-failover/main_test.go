@@ -63,25 +63,8 @@ func TestFlags(t *testing.T) {
 	}
 }
 
-// A live run refuses test-only overrides outside the sandbox before it
-// touches anything; the dry run parses the environment the same way.
-func TestTestOnlyOverrideIsRefused(t *testing.T) {
-	t.Setenv("MF_ALLOW_NONROOT", "")
-	os.Unsetenv("MF_ALLOW_NONROOT")
-	t.Setenv("MF_STATE_DIR", "/tmp/x")
-	var code int
-	out := capture(t, func() { code = run([]string{"monad-failover", "--dry-run"}) })
-	if code != 1 || !strings.Contains(out, "MF_STATE_DIR is only honoured by the unprivileged test suite.") {
-		t.Errorf("exit %d output %q", code, out)
-	}
-}
-
 // An operator override in the environment is said before anything runs.
 func TestEnvironmentOverrideIsAnnounced(t *testing.T) {
-	t.Setenv("MF_ALLOW_NONROOT", "")
-	os.Unsetenv("MF_ALLOW_NONROOT")
-	t.Setenv("MF_STATE_DIR", "")
-	os.Unsetenv("MF_STATE_DIR")
 	t.Setenv("MONAD_HOME", t.TempDir())
 	out := capture(t, func() { run([]string{"monad-failover", "--dry-run"}) })
 	if !strings.Contains(out, "Environment override in effect: MONAD_HOME=") {

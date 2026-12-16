@@ -50,13 +50,26 @@ func Have(cmd string) bool {
 // Tools carries the keystore password for the key commands. The password
 // is held as bytes so the caller can zero it when the run ends.
 type Tools struct {
+	Paths    map[string]string // key tool name to the absolute path it is run by
 	Password []byte
 	EnvFile  string // named in error messages
 }
 
+// command builds the call of a key tool by its absolute path, so PATH is not
+// consulted. A tool without one is an error and is not run. The tool sees
+// its plain name as argv[0].
+func (t Tools) command(name string, args ...string) *exec.Cmd {
+	path := t.Paths[name]
+	cmd := &exec.Cmd{Path: path, Args: append([]string{name}, args...)}
+	if !filepath.IsAbs(path) {
+		cmd.Err = errors.New("no verified path for " + name)
+	}
+	return cmd
+}
+
 // ImportKey creates a keystore at path from the IKM. All output is discarded.
 func (t Tools) ImportKey(ikm []byte, path string) error {
-	cmd := exec.Command("monad-keystore", "import",
+	cmd := t.command("monad-keystore", "import",
 		"--ikm", string(ikm),
 		"--keystore-path", path,
 		"--password", string(t.Password))
@@ -83,7 +96,7 @@ func (t Tools) RecoverPubkey(path, keyType string) string {
 	if err != nil {
 		return ""
 	}
-	cmd := exec.Command("monad-keystore", "recover",
+	cmd := t.command("monad-keystore", "recover",
 		"--password", string(t.Password),
 		"--keystore-path", path,
 		"--key-type", keyType)
@@ -183,7 +196,7 @@ func (t Tools) ExportBackup(path, keyType, out, wantPub string) error {
 	}
 	partial := f.Name()
 	defer os.Remove(partial)
-	cmd := exec.Command("monad-keystore", "recover",
+	cmd := t.command("monad-keystore", "recover",
 		"--password", string(t.Password),
 		"--keystore-path", path,
 		"--key-type", keyType)
@@ -238,7 +251,7 @@ func verifyBackup(file, keyType, wantPub string) error {
 func (t Tools) SignNameRecord(ip, seq, keystorePath string, legacyUDP bool) (string, error) {
 	// No --node-config on purpose: with it the signer reads the seq from the
 	// current node.toml (stale on a fresh full node) and ignores the argument.
-	cmd := exec.Command("monad-sign-name-record",
+	cmd := t.command("monad-sign-name-record",
 		"--ip", ip,
 		"--tcp-port", "8000",
 		"--authenticated-udp-port", "8001",
@@ -296,13 +309,6 @@ func StatusWithin(limit time.Duration) (status, blockDiff string, ok bool) {
 	default:
 		return status, blockDiff, true
 	}
-}
-
-// Clear clears the terminal before a live run; failure is ignored.
-func Clear(w io.Writer) {
-	cmd := exec.Command("clear")
-	cmd.Stdout = w
-	_ = cmd.Run()
 }
 
 var errNoMonadUser = errors.New("monad user not found")

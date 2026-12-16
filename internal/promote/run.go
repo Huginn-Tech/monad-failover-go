@@ -103,10 +103,9 @@ func New(c *ui.Console, p paths.Paths, d state.Dir, opt Options) *Run {
 	}
 }
 
-// Prepare performs the checks every live run makes before touching state:
-// the root gate, the refusal of old-layout state, the state directory
-// checks, the run lock, the consistency rules, and the fresh-or-resume
-// decision. It returns (false, nil) when the operator chose to stop.
+// Prepare makes the checks that come before any state is touched and
+// settles whether the run is fresh or a resume. proceed is false without an
+// error when the operator chose to stop.
 func (r *Run) Prepare() (proceed bool, lock *state.RunLock, err error) {
 	if r.p.EUID != 0 && !r.p.Sandbox {
 		return false, nil, ui.Die("monad-failover must run as root.")
@@ -117,8 +116,7 @@ func (r *Run) Prepare() (proceed bool, lock *state.RunLock, err error) {
 	if err := r.d.Secure(r.p.EUID, r.p.BackupRoot); err != nil {
 		return false, nil, err
 	}
-	// Exclusive for the whole live run, taken before any state is read or
-	// written, so a second process is refused without touching anything.
+	// Taken before any state is read, so a second process touches nothing.
 	lock, err = r.d.AcquireLock()
 	if err != nil {
 		return false, nil, err
@@ -127,45 +125,36 @@ func (r *Run) Prepare() (proceed bool, lock *state.RunLock, err error) {
 		return false, lock, err
 	}
 
-	if !r.opt.Resume && r.st.Exists() {
-		last := r.st.Get("last_step")
-		if last != "" {
-			if err := r.st.CheckLastStep(last, r.p.BackupRoot); err != nil {
-				return false, lock, err
-			}
-			// Once a cutover has begun, "start fresh" is no longer safe: it
-			// would re-snapshot a possibly half-swapped identity as this
-			// node's own. The interrupted run must be finished with --resume.
-			if r.st.Get("cutover_started") == "1" {
-				return false, lock, ui.Die("A previous run reached cutover — starting fresh is not safe now.",
-					"Finish the interrupted run instead: "+r.opt.Argv0+" --resume",
-					"(Only if you have manually restored this node and are sure, delete",
-					r.d.File+" to allow a fresh run.)")
-			}
-			r.c.Warn("Previous run stopped at step " + last)
-			r.c.Println("  Run with --resume to continue, or start fresh.")
-			if r.c.ConfirmYN("  Start fresh?") {
-				r.st.Clear()
-			} else {
-				r.c.Println("  Use: " + r.opt.Argv0 + " --resume")
-				return false, lock, nil
-			}
+	if last := r.st.Get("last_step"); last != "" && !r.opt.Resume {
+		// A fresh run would back up a possibly half-swapped identity as this
+		// node's own.
+		if r.begun() {
+			return false, lock, ui.Die("A previous run reached cutover — starting fresh is not safe now.",
+				"Finish the interrupted run instead: "+r.opt.Argv0+" --resume",
+				"(Only if you have manually restored this node and are sure, delete",
+				r.d.File+" to allow a fresh run.)")
 		}
+		r.c.Warn("Previous run stopped at step " + last)
+		r.c.Println("  Run with --resume to continue, or start fresh.")
+		if !r.c.ConfirmYN("  Start fresh?") {
+			r.c.Println("  Use: " + r.opt.Argv0 + " --resume")
+			return false, lock, nil
+		}
+		r.st.Clear()
 	}
 	return true, lock, nil
 }
 
 func (r *Run) startLog() error {
 	if err := place.PrivateDir(r.p.LogDir); err != nil {
-		return ui.Die("Cannot use log directory "+r.p.LogDir+".", err.Error(),
-			"Or point LOG_DIR at a root-only directory. Nothing has been changed.")
+		return r.refuse("Cannot use log directory "+r.p.LogDir+".", err.Error(),
+			"Or point LOG_DIR at a root-only directory.")
 	}
 	f, err := os.CreateTemp(r.p.LogDir, "failover-"+r.now().Format("20060102-150405")+"-*.log")
 	if err != nil {
-		return ui.Die("Could not open the run log in " + r.p.LogDir)
+		return r.refuse("Could not open the run log in " + r.p.LogDir)
 	}
-	// Secrets never appear in the output (hidden input, no echo), so the log
-	// is safe to keep; it is the operator's record of the migration.
+	// Secrets never appear in the output, so the log is safe to keep.
 	logPath := f.Name()
 	r.c.Tee(f)
 	r.c.Printf("%s(logging this run to %s)%s\n", ui.Dim, logPath, ui.Reset)
@@ -182,37 +171,35 @@ func (r *Run) Promote() error {
 	}
 	r.c.Header(r.opt.Version)
 
-	for _, cmd := range []string{"systemctl", "monad-keystore", "monad-sign-name-record"} {
-		if !monad.Have(cmd) {
-			return ui.Die("Missing command: " + cmd)
-		}
+	if !monad.Have("systemctl") {
+		return r.refuse("Missing command: systemctl")
 	}
-	if err := r.checkKeyTools(); err != nil {
+	if err := r.findKeyTools(); err != nil {
 		return err
 	}
-	if _, err := os.Stat(r.p.NodeToml); err != nil {
-		return ui.Die("node.toml not found: " + r.p.NodeToml)
-	}
-	if _, err := os.Stat(r.p.EnvFile); err != nil {
-		return ui.Die(".env not found: " + r.p.EnvFile)
+	for _, f := range []string{r.p.NodeToml, r.p.EnvFile} {
+		if _, err := os.Stat(f); err != nil {
+			return r.refuse("Not found: " + f)
+		}
 	}
 	// The cutover reaches the config directory without following a symlink.
 	// A layout it could not open is refused here, before any work, and not
 	// with the services already stopped.
-	if r.st.Get("cutover_started") != "1" {
+	if !r.begun() {
 		if err := r.checkConfigDir(); err != nil {
 			return err
 		}
 	}
 	if _, _, err := r.placementOwner(); err != nil {
-		return ui.Die("Cannot resolve the monad service account; refusing to prepare a cutover.")
+		return r.refuse("Cannot resolve the monad service account: " + err.Error())
 	}
 	pw := nodeconf.LoadKeystorePassword(r.p.EnvFile)
 	if len(pw) == 0 {
-		return r.noPassword()
+		f := passwordFinding(r.p.EnvFile)
+		return r.refuse(f[0], f[1:]...)
 	}
 	defer ui.Zero(pw)
-	r.tools = monad.Tools{Password: pw, EnvFile: r.p.EnvFile}
+	r.tools.Password, r.tools.EnvFile = pw, r.p.EnvFile
 	if err := r.checkOwnKeystores(); err != nil {
 		return err
 	}
@@ -250,7 +237,7 @@ func (r *Run) Promote() error {
 			return err
 		}
 	}
-	if r.st.Get("cutover_started") == "1" {
+	if r.begun() {
 		r.syncSkipped = r.st.Get("sync_skipped") == "1"
 	} else {
 		// Before cutover, recheck a resumed plan against current sync sources.
@@ -260,7 +247,7 @@ func (r *Run) Promote() error {
 			}
 		}
 		if _, err := record.Inspect(r.p.NodeToml); err != nil {
-			return ui.Die(err.Error(), "Nothing has been changed.")
+			return r.refuse(err.Error())
 		}
 	}
 	if r.todo(1) {
@@ -284,10 +271,7 @@ func (r *Run) Promote() error {
 		if err := r.locationGuard(); err != nil {
 			return err
 		}
-		if err := r.st.Set("network", r.network); err != nil {
-			return err
-		}
-		if err := r.st.Set("last_step", "2"); err != nil {
+		if err := r.st.SetAll([][2]string{{"network", r.network}, {"last_step", "2"}}...); err != nil {
 			return err
 		}
 	}
@@ -297,12 +281,9 @@ func (r *Run) Promote() error {
 		if err := r.backupConfig(); err != nil {
 			return err
 		}
-		if err := r.st.Set("last_step", "3"); err != nil {
-			return err
-		}
 	}
 
-	if r.opt.Resume && !r.todo(3) && r.st.Get("cutover_started") != "1" {
+	if r.opt.Resume && !r.todo(3) && !r.begun() {
 		if err := r.checkOriginalFiles(); err != nil {
 			return err
 		}
@@ -339,9 +320,8 @@ func (r *Run) Promote() error {
 	return r.finish()
 }
 
-// noteIgnoredFlags says which command-line inputs a resume does not use
-// because the step that consumes them already ran. --public-ip is covered
-// by the plan, which names the address the record was signed for.
+// noteIgnoredFlags names the inputs whose step already ran. The plan covers
+// --public-ip.
 func (r *Run) noteIgnoredFlags(last int) {
 	var ignored []string
 	if last >= 4 && r.opt.KeySourceDir != "" {
@@ -415,9 +395,8 @@ func (r *Run) checkSync() error {
 		"monad-status, then re-run.")
 }
 
-// rpcSyncConfig picks the chain and the public RPCs for the node's network.
-// The network comes from the run when phase 2 has read it, else from
-// node.toml directly: the sync check runs before phase 2.
+// rpcSyncConfig picks the chain and the public RPCs for the network, read
+// from node.toml while phase 2 has not settled it.
 func rpcSyncConfig(p paths.Paths, network string) (rpcsync.Config, error) {
 	if network == "" {
 		network = nodeconf.TomlGet(p.NodeToml, "network_name")
@@ -474,10 +453,8 @@ func (r *Run) detectNetwork() error {
 	return nil
 }
 
-// publicIP is the --public-ip override if given, otherwise the address
-// detected over HTTPS, remembered for the rest of the run. With an override
-// the host's own answer is still fetched once, so the plan can show a
-// mismatch; it never replaces the operator's value.
+// publicIP is the operator's address if given, otherwise the detected one.
+// Detection runs once either way, so the plan can show a mismatch.
 func (r *Run) publicIP() string {
 	if r.cachedIP == "" {
 		r.cachedIP, r.ipNote = netinfo.DetectPublicIPv4Note(r.p.IPURLs...)
@@ -495,9 +472,8 @@ func (r *Run) publicIP() string {
 	return r.cachedIP
 }
 
-// ensureIP makes sure the run has a public address: the flag, detection,
-// or, when detection fails, the operator. It is asked in phase 2, so a
-// failure surfaces before any key is imported.
+// ensureIP asks for the address when neither the flag nor detection gives
+// one. Phase 2 calls it so a failure surfaces before any key is imported.
 func (r *Run) ensureIP() error {
 	if r.publicIP() != "" {
 		return nil
@@ -539,22 +515,18 @@ func (r *Run) locationGuard() error {
 // encryption.
 func (r *Run) backupConfig() error {
 	if err := place.PrivateDir(r.p.BackupRoot); err != nil {
-		return ui.Die("Cannot use backup directory "+r.p.BackupRoot+".", err.Error(),
-			"Or point BACKUP_ROOT at a root-only directory. Nothing has been changed.")
+		return r.refuse("Cannot use backup directory "+r.p.BackupRoot+".", err.Error(),
+			"Or point BACKUP_ROOT at a root-only directory.")
 	}
 	var err error
 	r.backupDir, err = os.MkdirTemp(r.p.BackupRoot, "failover-"+r.now().Format("20060102-150405")+"-")
 	if err != nil {
 		return err
 	}
-	_ = os.Chmod(r.backupDir, 0o700)
 	for _, f := range []string{"node.toml", "id-secp", "id-bls"} {
 		src := filepath.Join(r.p.ConfigDir, f)
-		if fi, err := os.Lstat(src); err != nil || !fi.Mode().IsRegular() {
-			return ui.Die("Cannot back up required identity file: " + src)
-		}
 		if err := place.CopyPreserve(src, filepath.Join(r.backupDir, f)); err != nil {
-			return ui.Die("Could not back up "+src+" to "+r.backupDir, err.Error(), "Nothing has been changed.")
+			return r.refuse("Could not back up "+src+" to "+r.backupDir, err.Error())
 		}
 	}
 	// The node does not read the listing. A symlink or anything else that is
@@ -563,128 +535,91 @@ func (r *Run) backupConfig() error {
 		if !fi.Mode().IsRegular() {
 			r.c.Warn(r.p.PubkeyList + " is not a regular file; it is not part of the backup.")
 		} else if err := place.CopyPreserve(r.p.PubkeyList, filepath.Join(r.backupDir, filepath.Base(r.p.PubkeyList))); err != nil {
-			return ui.Die("Could not back up "+r.p.PubkeyList+" to "+r.backupDir, err.Error(), "Nothing has been changed.")
+			return r.refuse("Could not back up "+r.p.PubkeyList+" to "+r.backupDir, err.Error())
 		}
 	}
 	r.c.OK("Config backed up to " + r.backupDir)
-	return r.st.Set("backup_dir", r.backupDir)
+	return r.st.SetAll([][2]string{{"backup_dir", r.backupDir}, {"last_step", "3"}}...)
 }
 
 // ── phase 4: validator keys into staging ─────────────────────────────
 
-func (r *Run) importKeys() error {
+// removeStaged drops the prepared keys and config.
+func (r *Run) removeStaged() {
 	for _, f := range []string{r.d.SecpNew, r.d.BlsNew, r.d.TomlNew} {
 		_ = os.Remove(f)
 	}
+}
+
+func (r *Run) importKeys() error {
+	r.removeStaged()
 	r.c.Phase(4, PhasesTotal, "VALIDATOR KEY IMPORT")
 	r.c.Println("  Keys are imported to staging files (id-secp.new / id-bls.new).")
 	r.c.Println("  Live keys remain untouched until cutover.")
 	r.c.Blank()
 
-	src := r.opt.KeySourceDir
-	if src == "" {
-		r.c.Println("    1) Key backup files (secp-backup / bls-backup) — " + ui.Green + "recommended" + ui.Reset)
-		r.c.Println("       Works even when the old server is unreachable.")
-		r.c.Println("    2) Paste IKM hex values manually (hidden input)")
-		r.c.Blank()
-		choice, err := r.c.Ask("select (1/2)")
-		if err != nil {
-			return err
-		}
-		switch choice {
-		case "1":
-			// No default: the only directory the tool could offer is the
-			// node's own backup location, which holds the wrong keys.
-			dir, err := r.c.Ask("backup directory")
-			if err != nil {
-				return err
-			}
-			if strings.TrimSpace(dir) == "" {
-				return ui.Die("A backup directory is required.",
-					"Re-run with --backup-dir, or choose option 2 to paste the IKM values.")
-			}
-			src = dir
-		case "2":
-			src = "-"
-		default:
-			return ui.Die("Invalid selection")
-		}
+	src, err := r.keySource()
+	if err != nil {
+		return err
 	}
+	type key struct {
+		label, kind, backup, staged string
+		pub                         *string
+		ikm                         []byte
+	}
+	keys := []*key{
+		{label: "SECP", kind: "secp", backup: filepath.Join(src, "secp-backup"), staged: r.d.SecpNew, pub: &r.secpPub},
+		{label: "BLS", kind: "bls", backup: filepath.Join(src, "bls-backup"), staged: r.d.BlsNew, pub: &r.blsPub},
+	}
+	defer func() {
+		for _, k := range keys {
+			ui.Zero(k.ikm)
+		}
+	}()
 
-	var secpIKM, blsIKM []byte
-	defer func() { ui.Zero(secpIKM); ui.Zero(blsIKM) }()
-	if src != "-" {
-		r.c.Step("READ KEY BACKUP FILES")
-		secpFile := filepath.Join(src, "secp-backup")
-		blsFile := filepath.Join(src, "bls-backup")
-		for _, f := range []string{secpFile, blsFile} {
-			if fi, err := os.Stat(f); err != nil || !fi.Mode().IsRegular() {
-				return ui.Die("Not found: " + f)
-			}
-		}
-		warnBackupAccess(r.c, src, r.p.EUID)
-		var ok bool
-		raw := nodeconf.ExtractIKMFromBackup(secpFile)
-		secpIKM, ok = nodeconf.ValidateIKM(raw)
-		ui.Zero(raw)
-		if !ok {
-			return ui.Die("Could not extract a valid SECP IKM from " + secpFile)
-		}
-		raw = nodeconf.ExtractIKMFromBackup(blsFile)
-		blsIKM, ok = nodeconf.ValidateIKM(raw)
-		ui.Zero(raw)
-		if !ok {
-			return ui.Die("Could not extract a valid BLS IKM from " + blsFile)
-		}
-		r.c.OK("IKM secrets extracted from backup files")
-	} else {
+	// Both secrets are read before either is imported.
+	if src == manualEntry {
 		if err := r.manualEntryAllowed(); err != nil {
 			return err
 		}
 		r.c.Println("  Paste the validator IKM hex values. Input is hidden.")
 		r.c.Blank()
-		raw, err := r.c.AskHidden("SECP IKM_HEX")
+		for _, k := range keys {
+			raw, err := r.c.AskHidden(k.label + " IKM_HEX")
+			if err != nil {
+				return err
+			}
+			if k.ikm = takeIKM(raw); k.ikm == nil {
+				return ui.Die(k.label + " IKM must be 64 hex characters")
+			}
+		}
+	} else {
+		r.c.Step("READ KEY BACKUP FILES")
+		for _, k := range keys {
+			if fi, err := os.Stat(k.backup); err != nil || !fi.Mode().IsRegular() {
+				return ui.Die("Not found: " + k.backup)
+			}
+		}
+		warnBackupAccess(r.c, src, r.p.EUID)
+		for _, k := range keys {
+			if k.ikm = takeIKM(nodeconf.ExtractIKMFromBackup(k.backup)); k.ikm == nil {
+				return ui.Die("Could not extract a valid " + k.label + " IKM from " + k.backup)
+			}
+		}
+		r.c.OK("IKM secrets extracted from backup files")
+	}
+
+	for _, k := range keys {
+		r.c.Step("Importing " + k.label + " key (staging)")
+		err := r.tools.ImportKey(k.ikm, k.staged)
+		ui.Zero(k.ikm)
 		if err != nil {
 			return err
 		}
-		v, ok := nodeconf.ValidateIKM(raw)
-		ui.Zero(raw)
-		if !ok {
-			return ui.Die("SECP IKM must be 64 hex characters")
+		if *k.pub = r.tools.RecoverPubkey(k.staged, k.kind); *k.pub == "" {
+			return ui.Die("Could not recover " + k.label + " public key")
 		}
-		secpIKM = v
-		raw, err = r.c.AskHidden("BLS  IKM_HEX")
-		if err != nil {
-			return err
-		}
-		v, ok = nodeconf.ValidateIKM(raw)
-		ui.Zero(raw)
-		if !ok {
-			return ui.Die("BLS IKM must be 64 hex characters")
-		}
-		blsIKM = v
-	}
-
-	r.c.Step("Importing SECP key (staging)")
-	if err := r.tools.ImportKey(secpIKM, r.d.SecpNew); err != nil {
-		return err
-	}
-	r.c.OK("SECP key imported to id-secp.new")
-	r.c.Step("Importing BLS key (staging)")
-	if err := r.tools.ImportKey(blsIKM, r.d.BlsNew); err != nil {
-		return err
-	}
-	r.c.OK("BLS key imported to id-bls.new")
-	ui.Zero(secpIKM)
-	ui.Zero(blsIKM)
-
-	r.secpPub = r.tools.RecoverPubkey(r.d.SecpNew, "secp")
-	r.blsPub = r.tools.RecoverPubkey(r.d.BlsNew, "bls")
-	if r.secpPub == "" {
-		return ui.Die("Could not recover SECP public key")
-	}
-	if r.blsPub == "" {
-		return ui.Die("Could not recover BLS public key")
+		r.c.OK(k.label + " key imported to " + filepath.Base(k.staged))
 	}
 
 	r.c.Blank()
@@ -695,35 +630,68 @@ func (r *Run) importKeys() error {
 
 	// Bind the confirmed keys to their bytes now. Cutover re-checks these and
 	// refuses anything that changed after this confirmation.
-	for _, kv := range [][2]string{
+	return r.st.SetAll([][2]string{
 		{"secp_pub", r.secpPub},
 		{"bls_pub", r.blsPub},
 		{"staged_secp_sha", place.FileSHA(r.d.SecpNew)},
 		{"staged_bls_sha", place.FileSHA(r.d.BlsNew)},
 		{"last_step", "4"},
-	} {
-		if err := r.st.Set(kv[0], kv[1]); err != nil {
-			return err
-		}
+	}...)
+}
+
+// manualEntry is the --backup-dir value that asks for the IKMs instead.
+const manualEntry = "-"
+
+// keySource is the directory holding the validator's key backups, from the
+// flag or the operator, or manualEntry.
+func (r *Run) keySource() (string, error) {
+	if r.opt.KeySourceDir != "" {
+		return r.opt.KeySourceDir, nil
 	}
-	return nil
+	r.c.Println("    1) Key backup files (secp-backup / bls-backup) — " + ui.Green + "recommended" + ui.Reset)
+	r.c.Println("       Works even when the old server is unreachable.")
+	r.c.Println("    2) Paste IKM hex values manually (hidden input)")
+	r.c.Blank()
+	choice, err := r.c.Ask("select (1/2)")
+	if err != nil {
+		return "", err
+	}
+	switch choice {
+	case "1":
+		// No default: the only directory the tool could offer is the node's
+		// own backup location, which holds the wrong keys.
+		dir, err := r.c.Ask("backup directory")
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(dir) == "" {
+			return "", ui.Die("A backup directory is required.",
+				"Re-run with --backup-dir, or choose option 2 to paste the IKM values.")
+		}
+		return dir, nil
+	case "2":
+		return manualEntry, nil
+	}
+	return "", ui.Die("Invalid selection")
+}
+
+// takeIKM returns the valid IKM in raw as a new buffer, nil when there is
+// none, and zeroes raw.
+func takeIKM(raw []byte) []byte {
+	defer ui.Zero(raw)
+	ikm, _ := nodeconf.ValidateIKM(raw)
+	return ikm
 }
 
 // ── phase 5: beneficiary, node name, sequence, flags (staging copy) ──
-
-// Every input here can come from a flag; whatever is missing is asked for.
-// Nothing is confirmed one value at a time: the plan at cutover shows them
-// all, with where each came from, and takes the one answer.
 
 func (r *Run) configure() error {
 	r.c.Phase(5, PhasesTotal, "CONFIGURE VALIDATOR")
 	r.c.Println("  All changes go to a staging copy (node.toml.new).")
 	r.c.Println("  The live config is untouched until cutover.")
 
-	// Never touch the live node.toml before cutover. An abort at the plan
-	// must leave the full node identity unchanged.
 	if err := place.CopyPreserve(r.p.NodeToml, r.d.TomlNew); err != nil {
-		return ui.Die("Could not copy "+r.p.NodeToml+" to staging", err.Error(), "Nothing has been changed.")
+		return r.refuse("Could not copy "+r.p.NodeToml+" to staging", err.Error())
 	}
 
 	if err := r.chooseBeneficiary(); err != nil {
@@ -745,13 +713,12 @@ func (r *Run) configure() error {
 			return err
 		}
 	}
-	r.verifyConfigFlags(r.d.TomlNew)
 
 	snapshotSeq := ""
 	if r.foundKnown {
 		snapshotSeq = strconv.FormatUint(r.foundSeq, 10)
 	}
-	for _, kv := range [][2]string{
+	return r.st.SetAll([][2]string{
 		{"beneficiary", r.beneficiary},
 		{"ben_source", r.benSource},
 		{"node_name", r.nodeName},
@@ -763,18 +730,12 @@ func (r *Run) configure() error {
 		{"snapshot_seq", snapshotSeq},
 		{"snapshot_note", r.snapshotNote},
 		{"last_step", "5"},
-	} {
-		if err := r.st.Set(kv[0], kv[1]); err != nil {
-			return err
-		}
-	}
-	return nil
+	}...)
 }
 
-// readUnique returns the root-level value of key in the staged config, or
-// "" when it is absent. An absent value is not an error: the operator can
-// supply one. A key that appears more than once is: the staged edit could
-// not be unique.
+// readUnique returns the root-level value of key in the staged config, ""
+// when it is absent: the operator can supply it. A key that appears more
+// than once is an error, as the staged edit could not be unique.
 func (r *Run) readUnique(key string) (string, error) {
 	cur, err := nodeconf.ReadValue(r.d.TomlNew, key, "")
 	switch {
@@ -814,8 +775,7 @@ func (r *Run) chooseBeneficiary() error {
 		r.benSource = "entered"
 	}
 	if ben == "" {
-		// Blank keeps what is there. Rewards go to this address, so it has
-		// to exist and be an address; the plan shows it as kept.
+		// Rewards go to the kept address, so it has to exist and be one.
 		if cur == "" {
 			return ui.Die("No beneficiary given and none set in the config.",
 				"Re-run and enter the validator's beneficiary address.")
@@ -836,17 +796,6 @@ func (r *Run) chooseBeneficiary() error {
 	}
 	r.beneficiary = ben
 	r.c.OK("Beneficiary: " + ben + " (" + r.benSource + ")")
-	if nodeconf.ZeroAddressRe.MatchString(ben) {
-		switch r.benSource {
-		case "kept from node.toml":
-			r.c.Warn("The address already in the config is the ZERO address.")
-			r.c.Println("  Keeping it means this validator has no beneficiary set.")
-		case "flag":
-			r.c.Warn("--beneficiary is the ZERO address. This validator will have no beneficiary set.")
-		default:
-			r.c.Warn("You entered the ZERO address. This validator will have no beneficiary set.")
-		}
-	}
 	return nil
 }
 
@@ -870,8 +819,7 @@ func (r *Run) chooseNodeName() error {
 		r.nameSource = "entered"
 	}
 	if name == "" {
-		// The existing name is shown, never validated: it is the node's own
-		// and stays as it is. Only what is printed is made printable.
+		// The node's own name is not validated, only made printable.
 		r.nodeName = ui.Printable(cur)
 		r.nameSource = "kept from node.toml"
 		r.c.OK("node_name unchanged: " + orNone(r.nodeName))
@@ -900,9 +848,7 @@ func (r *Run) chooseSeq() error {
 	res, note := foundation.Lookup(body, fetchErr, r.network, r.secpPub, r.blsPub, r.p.FoundationMaxAge, r.now())
 	r.snapshotName = res.Name
 	if note == foundation.NoteBLSMismatch {
-		// Almost always two backups of different validators. There is no
-		// way to continue with it; the plan is dropped so the next run
-		// starts clean instead of resuming into the same refusal.
+		// Dropped, so the next run does not resume into the same refusal.
 		r.discardPlan()
 		return r.blsMismatch()
 	}
@@ -964,9 +910,9 @@ func (r *Run) chooseSeq() error {
 	return nil
 }
 
-// noteSnapshot classifies a snapshot note for the plan and warns when it
+// noteSnapshot classifies a snapshot note for the plan, which warns when it
 // says something about the imported keys. A note about the snapshot itself
-// (unreachable, stale, wrong network) says nothing about the keys.
+// (unreachable, stale, wrong network) says nothing about them.
 func (r *Run) noteSnapshot(note string) {
 	r.snapshotNote = noteCharsRe.ReplaceAllString(note, "")
 	if len(r.snapshotNote) > 120 {
@@ -975,63 +921,28 @@ func (r *Run) noteSnapshot(note string) {
 	switch note {
 	case foundation.NoteNotListed:
 		r.snapshotStatus = "not-listed"
-		r.c.Warn("These keys are not in the Foundation snapshot for " + r.network + ".")
-		r.c.Println("  That is expected for a validator outside the active set. If this")
-		r.c.Println("  validator is active, check that the backups belong to it.")
 	case foundation.NoteNoRecord:
 		r.snapshotStatus = "no-record"
-		r.c.Println("  The snapshot lists these keys without a name record, which is")
-		r.c.Println("  usual for a validator outside the active set.")
-	case foundation.NoteBLSMismatch:
-		r.snapshotStatus = "bls-mismatch"
-		r.c.Warn("The snapshot entry for this SECP key carries a different BLS key.")
-		r.c.Println("  Check that bls-backup belongs to the same validator as secp-backup.")
 	default:
 		r.snapshotStatus = "unavailable"
 	}
-}
-
-func (r *Run) verifyConfigFlags(file string) {
-	r.c.Step("VERIFY CONFIG FLAGS")
-	if missing := nodeconf.MissingConfigFlags(file); len(missing) > 0 {
-		r.c.Warn("Flags not set: " + strings.Join(missing, " "))
-		r.c.Println("  The official migration docs require these to be true.")
-		return
-	}
-	r.c.OK("enable_publisher, enable_client, expand_to_group all set")
 }
 
 // ── phase 6: sign the name record, patch the staged config ───────────
 
 func (r *Run) signRecord() error {
 	r.c.Phase(6, PhasesTotal, "SIGN NAME RECORD")
-	if fi, err := os.Stat(r.d.TomlNew); err != nil || !fi.Mode().IsRegular() {
-		return ui.Die("Staging config (node.toml.new) is missing.",
-			"Start a fresh run so the configure step re-creates it.")
-	}
 	// A resume into this step detects again; a failure asks, as phase 2 does.
 	if err := r.ensureIP(); err != nil {
 		return err
 	}
 	r.ip = r.publicIP()
 	r.c.OK("Public IP: " + r.ip + " (" + r.ipSource + ")")
-	if !netinfo.GlobalIPv4(r.ip) {
-		r.c.Warn(r.ip + " is not a public address (private, loopback or reserved range).")
-		r.c.Println("  Peers on the internet cannot reach the node there.")
-	}
-	if r.opt.PublicIP != "" && r.detectedIP != "" && r.detectedIP != r.ip {
-		r.c.Warn("--public-ip " + r.ip + " differs from the address this host reports: " + r.detectedIP)
-		r.c.Println("  The name record will carry " + r.ip + ". Peers must reach this node there.")
-	}
 
 	layout, err := record.Inspect(r.d.TomlNew)
 	if err != nil {
-		return ui.Die(err.Error())
+		return ui.Die("The staged config cannot be used: "+err.Error(), r.freshPlan()...)
 	}
-	if err := nodeconf.SanitizePlaceholders(r.d.TomlNew); err != nil {
-		return err
-	}
-	r.c.OK("Placeholders sanitized")
 
 	r.c.Step("SIGN NAME RECORD (seq " + r.newSeq + ")")
 	out, err := r.tools.SignNameRecord(r.ip, r.newSeq, r.d.SecpNew, layout.LegacyUDP)
@@ -1057,25 +968,25 @@ func (r *Run) signRecord() error {
 	if layout.Split {
 		address = r.ip
 	}
-	for _, e := range []struct{ k, v string }{
-		{"self_address", `"` + address + `"`},
-		{"self_auth_port", signed.AuthPort},
-		{"self_record_seq_num", signed.Seq},
-		{"self_name_record_sig", `"` + signed.Sig + `"`},
-	} {
-		if err := nodeconf.SetTomlValue(r.d.TomlNew, e.k, e.v, "peer_discovery"); err != nil {
+	fields := []struct{ key, value, quote string }{
+		{"self_address", address, `"`},
+		{"self_auth_port", signed.AuthPort, ""},
+		{"self_record_seq_num", signed.Seq, ""},
+		{"self_name_record_sig", signed.Sig, `"`},
+	}
+	for _, f := range fields {
+		if err := nodeconf.SetTomlValue(r.d.TomlNew, f.key, f.quote+f.value+f.quote, "peer_discovery"); err != nil {
 			return err
 		}
 	}
-	for _, kv := range [][2]string{{"self_address", address}, {"self_auth_port", signed.AuthPort}, {"self_record_seq_num", signed.Seq}, {"self_name_record_sig", signed.Sig}} {
-		value, err := nodeconf.ReadValue(r.d.TomlNew, kv[0], "peer_discovery")
-		if err != nil || value != kv[1] {
-			return ui.Die("Staged config does not match signer output: " + kv[0])
+	for _, f := range fields {
+		if got, err := nodeconf.ReadValue(r.d.TomlNew, f.key, "peer_discovery"); err != nil || got != f.value {
+			return ui.Die("Staged config does not match signer output: "+f.key, r.freshPlan()...)
 		}
 	}
 	r.c.OK("node.toml patched and verified")
 
-	for _, kv := range [][2]string{
+	return r.st.SetAll([][2]string{
 		{"ip", r.ip},
 		{"ip_source", r.ipSource},
 		{"detected_ip", r.detectedIP},
@@ -1086,12 +997,7 @@ func (r *Run) signRecord() error {
 		// node.toml.new is final once the record is signed and patched in.
 		{"staged_toml_sha", place.FileSHA(r.d.TomlNew)},
 		{"last_step", "6"},
-	} {
-		if err := r.st.Set(kv[0], kv[1]); err != nil {
-			return err
-		}
-	}
-	return nil
+	}...)
 }
 
 // placementOwner never changes the live config directory or .env.

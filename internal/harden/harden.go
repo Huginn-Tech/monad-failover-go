@@ -46,9 +46,3 @@ func Apply(euid int) Report {
 	}
 	return r
 }
-
-// Dumpable reports the process's dumpable flag, for tests.
-func Dumpable() int {
-	v, _, _ := syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_GET_DUMPABLE, 0, 0)
-	return int(v)
-}
