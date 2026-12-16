@@ -48,14 +48,10 @@ func freshStartLines() []string {
 
 func (r *Run) peersFile() string { return filepath.Join(r.p.ConfigDir, "peers.toml") }
 
-// backupPeers keeps the peer list the node had when it was stopped. A node
-// whose pings go unanswered after the swap writes an empty list over it and
-// then has nobody left to ask. Never stops the migration: a missing file is
-// normal on a node that keeps its peers elsewhere, and anything else that
-// keeps the copy from being made (a symlink or other non-regular file under
-// the name, an oversized file, a failed write) is a warning. The services
-// are down by now, so the list is read through the config directory's
-// descriptor, and the copy is root's at mode 0600 whoever owned the source.
+// backupPeers keeps the peer list the node had when it was stopped: a node
+// whose pings go unanswered after the swap writes an empty list over it. A
+// missing file is normal and any other failure a warning. The services are
+// down by now, so the list is read through the config directory's descriptor.
 func (r *Run) backupPeers(cfg *place.Dir) {
 	src, dst := r.peersFile(), filepath.Join(r.restoreFrom(), "peers.toml")
 	if _, err := os.Lstat(dst); err == nil {

@@ -13,7 +13,7 @@ This page says what it touches and where its limits are.
 - **Manages** the `monad-bft`, `monad-execution` and `monad-rpc` units, no
   others.
 - **Runs** `systemctl`, `journalctl`, `monad-keystore`,
-  `monad-sign-name-record`, `monad-status` and `clear`, never through a shell.
+  `monad-sign-name-record` and `monad-status`, never through a shell.
 - **Connects** to:
   - `ifconfig.me`, `api.ipify.org` and `icanhazip.com` for the public IP;
     those that answer must agree

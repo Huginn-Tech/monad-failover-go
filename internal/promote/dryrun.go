@@ -16,32 +16,28 @@ import (
 	"github.com/s0urledd/monad-failover-go/internal/ui"
 )
 
-// checkRPC reports RPC listeners on non-loopback addresses. The dry run
-// asks this before anything has changed, while the box is still a full
-// node. The live run does not: an exposed port blocks nothing, and a warning
-// at step 1 asks an operator mid-migration to stop and think about
-// firewalls. It is raised at the end instead. Returns the warning count.
+// checkRPC reports RPC listeners on non-loopback addresses and returns the
+// warning count. The live run only reminds of it at the end: an exposed port
+// blocks nothing, and mid-migration is no time to think about firewalls.
 func checkRPC(c *ui.Console) int {
 	c.Step("RPC EXPOSURE CHECK")
 	exposed, err := rpcports.Exposed()
 	if err != nil {
 		c.Warn("Could not read the kernel socket tables — cannot check RPC exposure.")
-		c.Println("  Verify manually that none of these ports listen publicly: " + portsText())
+		c.Println("  Verify manually that none of these ports listen publicly: " + portList(rpcports.Ports))
 		return 1
 	}
 	if len(exposed) > 0 {
-		parts := make([]string, len(exposed))
-		for i, p := range exposed {
-			parts[i] = fmt.Sprint(p)
-		}
-		c.Warn("RPC ports listening on non-loopback interfaces: " + strings.Join(parts, " "))
-		c.Println("  Validators should not expose RPC publicly. If a firewall (ufw etc.)")
-		c.Println("  already blocks these ports from outside, you are fine as is.")
-		c.Println("  Otherwise bind them to localhost or block them now.")
+		c.Warn("RPC ports listening on non-loopback interfaces: " + portList(exposed))
+		c.Println("  Unless a firewall already blocks them from outside, bind them to localhost or block them now.")
 		return 1
 	}
-	c.OK("No non-loopback RPC listeners found (checked: " + portsText() + "; firewall not checked)")
+	c.OK("No non-loopback RPC listeners found (checked: " + portList(rpcports.Ports) + "; firewall not checked)")
 	return 0
+}
+
+func portList(ports []int) string {
+	return strings.Trim(fmt.Sprint(ports), "[]")
 }
 
 // DryRun is the read-only preflight. It changes nothing and returns the
@@ -52,20 +48,28 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	fails, warns := 0, 0
 
 	c.Step("REQUIRED COMMANDS")
-	for _, cmd := range []string{"systemctl", "monad-keystore", "monad-sign-name-record"} {
-		if monad.Have(cmd) {
-			c.OK(cmd)
-		} else {
-			c.Cross("missing: " + cmd)
+	if monad.Have("systemctl") {
+		c.OK("systemctl")
+	} else {
+		c.Cross("Missing command: systemctl")
+		fails++
+	}
+	tools := monad.Tools{Paths: map[string]string{}}
+	for _, name := range keyTools {
+		path, f := keyTool(p, name)
+		if f != nil {
+			crossLines(c, f)
 			fails++
+			continue
 		}
+		tools.Paths[name] = path
+		c.OK(name + ": " + path)
 	}
 	if monad.Have("monad-status") {
 		c.OK("monad-status")
 	} else {
 		c.Println("  monad-status not installed; sync is checked over RPC instead")
 	}
-	fails += dryRunKeyTools(c, p)
 
 	c.Step("FILES & ENVIRONMENT")
 	if _, err := os.Stat(p.NodeToml); err == nil {
@@ -80,7 +84,7 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	}
 	if _, err := os.Stat(p.EnvFile); err == nil {
 		c.OK(".env")
-		fails += dryRunPassword(c, p)
+		fails += dryRunPassword(c, p, tools)
 	} else {
 		c.Cross("missing: " + p.EnvFile)
 		fails++
@@ -161,10 +165,8 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 		for _, p := range units.problems {
 			c.Cross(p)
 		}
-		if units.unmovable {
-			for _, l := range unitAdvice {
-				c.Println("  " + l)
-			}
+		for _, l := range units.advice() {
+			c.Println("  " + l)
 		}
 		fails++
 	} else {
@@ -181,7 +183,7 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	warns += checkRPC(c)
 
 	c.Step("KEY BACKUP FILES")
-	if dir := keySourceDir; dir == "" || dir == "-" {
+	if dir := keySourceDir; dir == "" || dir == manualEntry {
 		c.Warn("no --backup-dir given; the validator's backup files are not checked")
 		warns++
 	} else {
@@ -206,28 +208,6 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 		warns += warnBackupAccess(c, dir, p.EUID)
 		c.Println("  Compare the derived public keys in the migration plan.")
 	}
-
-	if _, err := os.Stat(p.NodeToml); err == nil {
-		c.Step("VERIFY CONFIG FLAGS")
-		if missing := nodeconf.MissingConfigFlags(p.NodeToml); len(missing) > 0 {
-			c.Warn("Flags not set: " + strings.Join(missing, " "))
-			warns++
-			c.Println("  The official migration docs require these to be true.")
-		} else {
-			c.OK("enable_publisher, enable_client, expand_to_group all set")
-		}
-	}
-
-	c.Step("PLANNED ACTIONS (live run would do)")
-	c.Println("  1. Back up this server's keys and config to " + p.BackupRoot + "/failover-<timestamp>/")
-	c.Println("  2. Import validator keys to staging files (id-secp.new / id-bls.new)")
-	c.Println("  3. Set node_name, beneficiary and config flags on a staging copy (node.toml.new)")
-	c.Println("  4. Sign the name record with the seq_num you enter (used verbatim)")
-	c.Println("     and patch the staged node.toml.new")
-	c.Println("  5. After confirming the old validator is stopped: stop services,")
-	c.Println("     swap the staged keys and config into place (resumable if")
-	c.Println("     interrupted mid-swap), restart as validator")
-	c.Println("  6. Verify required services are active, then re-export fresh key backups")
 
 	c.Blank()
 	c.Bar()

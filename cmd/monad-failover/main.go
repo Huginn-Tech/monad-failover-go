@@ -14,7 +14,6 @@ import (
 	"syscall"
 
 	"github.com/s0urledd/monad-failover-go/internal/harden"
-	"github.com/s0urledd/monad-failover-go/internal/monad"
 	"github.com/s0urledd/monad-failover-go/internal/netinfo"
 	"github.com/s0urledd/monad-failover-go/internal/nodeconf"
 	"github.com/s0urledd/monad-failover-go/internal/paths"
@@ -166,7 +165,10 @@ func run(args []string) int {
 	if !proceed {
 		return 0
 	}
-	monad.Clear(os.Stdout)
+	// Clear the screen on a terminal that can, as clear(1) decides it.
+	if term := os.Getenv("TERM"); term != "" && term != "dumb" {
+		fmt.Print("\033[H\033[2J")
+	}
 	if err := r.Promote(); err != nil {
 		if err == promote.ErrVerificationPending {
 			return 2

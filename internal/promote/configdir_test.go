@@ -73,7 +73,7 @@ func TestSymlinkedConfigPathIsRefusedBeforeAnythingChanges(t *testing.T) {
 	// about a link MONAD_HOME cannot route around
 	refusal := "Cannot use the config directory " + h.p.ConfigDir + ": " + h.p.ConfigDir + " is a symbolic link."
 	expect(t, out, refusal, "If the link is "+h.p.MonadHome+" or above it, set MONAD_HOME",
-		"If it is below, replace the link with the", "Nothing has been changed. Fix the path, then run monad-failover again.")
+		"If it is below, replace the link with the", "Nothing has been changed.")
 	reject(t, out, "Config backed up to")
 	h.assertServicesUntouched()
 

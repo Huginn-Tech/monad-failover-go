@@ -15,6 +15,30 @@ import (
 	"github.com/s0urledd/monad-failover-go/internal/ui"
 )
 
+// begun reports whether a cutover was started, by this run or an earlier
+// one. Files on the live node may have been replaced since.
+func (r *Run) begun() bool { return r.st.Get("cutover_started") == "1" }
+
+// refuse is a stop that changes nothing itself. Its last line says what that
+// means for the node: untouched, or in a cutover only --resume can finish.
+func (r *Run) refuse(headline string, lines ...string) error {
+	last := "Nothing has been changed. Fix it, then re-run."
+	if r.begun() {
+		last = "The cutover had already begun; nothing more was changed. Fix it, then run: " + r.opt.Argv0 + " --resume"
+	}
+	return ui.Die(headline, append(lines, last)...)
+}
+
+// begunStop is a stop after the cutover was marked as begun. Whatever the
+// cause, the ways out are --resume or a restore by hand, never a fresh run.
+func (r *Run) begunStop(headline string, lines ...string) error {
+	return ui.Die(headline, append(lines,
+		"To finish the cutover, run: "+r.opt.Argv0+" --resume",
+		"To roll back instead, and only if the validator never ran on this server,",
+		"restore this node's previous identity from: "+r.restoreFrom(),
+		"(docs/recovery.md)")...)
+}
+
 // freshPlan is what to do when a prepared plan can no longer be used and
 // nothing on the node has changed yet. It reads the same whether or not the
 // operator has already stopped the old validator.
@@ -28,7 +52,7 @@ func (r *Run) freshPlan() []string {
 // Before replacing any file, require the backed-up original or, on an
 // interrupted swap, exactly the content this run may already have placed.
 func (r *Run) checkOriginalFiles() error {
-	started := r.st.Get("cutover_started") == "1"
+	started := r.begun()
 	for _, f := range []struct{ name, stagedSHA string }{
 		{"id-secp", "staged_secp_sha"},
 		{"id-bls", "staged_bls_sha"},
@@ -101,7 +125,7 @@ func (r *Run) checkPassword() error {
 // resumed is the worst outcome there is. From that point the recorded
 // checksums and the keystore check decide.
 func (r *Run) recheckPlan() error {
-	if r.st.Get("cutover_started") == "1" {
+	if r.begun() {
 		r.warnIfSuperseded()
 		return nil
 	}
@@ -153,17 +177,12 @@ func (r *Run) recheckPlan() error {
 	}
 	// Only a reading that passed is recorded, and as a whole.
 	r.snapshotStatus, r.snapshotName, r.snapshotNote, r.foundSeq, r.foundKnown = "found", res.Name, "", res.Seq, true
-	for _, kv := range [][2]string{
+	return r.st.SetAll([][2]string{
 		{"snapshot_status", r.snapshotStatus},
 		{"snapshot_name", r.snapshotName},
 		{"snapshot_seq", strconv.FormatUint(res.Seq, 10)},
 		{"snapshot_note", ""},
-	} {
-		if err := r.st.Set(kv[0], kv[1]); err != nil {
-			return err
-		}
-	}
-	return nil
+	}...)
 }
 
 // warnIfSuperseded tells the operator, on a resume into an unfinished swap,

@@ -15,7 +15,6 @@ import (
 	"github.com/s0urledd/monad-failover-go/internal/paths"
 	"github.com/s0urledd/monad-failover-go/internal/place"
 	"github.com/s0urledd/monad-failover-go/internal/record"
-	"github.com/s0urledd/monad-failover-go/internal/rpcports"
 	"github.com/s0urledd/monad-failover-go/internal/rpcsync"
 	"github.com/s0urledd/monad-failover-go/internal/state"
 	"github.com/s0urledd/monad-failover-go/internal/systemd"
@@ -123,7 +122,7 @@ func (r *Run) showPlan() {
 	}
 	// Only while this node still runs under its own key: after the stop the
 	// uptime says nothing about what peers remember.
-	if r.st.Get("cutover_started") != "1" {
+	if !r.begun() {
 		if lines := freshStartLines(); lines != nil {
 			r.c.Warn(lines[0])
 			for _, l := range lines[1:] {
@@ -139,13 +138,10 @@ func (r *Run) showPlan() {
 	}
 }
 
-// discardPlan removes what a rejected plan had prepared: the staged files
-// and the run state. The live node was never touched; the identity backup
+// discardPlan removes what a rejected plan had prepared. The identity backup
 // from phase 3 is kept.
 func (r *Run) discardPlan() {
-	for _, f := range []string{r.d.SecpNew, r.d.BlsNew, r.d.TomlNew} {
-		_ = os.Remove(f)
-	}
+	r.removeStaged()
 	r.st.Clear()
 }
 
@@ -154,7 +150,7 @@ func (r *Run) discardPlan() {
 func (r *Run) confirmPlan(restartOnly bool) error {
 	r.showPlan()
 	r.c.Blank()
-	started := r.st.Get("cutover_started") == "1"
+	started := r.begun()
 	switch {
 	case restartOnly:
 		r.c.Println("  The validator keys and config are already in place on this host.")
@@ -167,8 +163,7 @@ func (r *Run) confirmPlan(restartOnly bool) error {
 	}
 	r.c.Blank()
 	// `stop` alone does not survive a reboot: the old host would come back
-	// as the same validator. `disable --now` stops the units and keeps them
-	// from starting at boot.
+	// as the same validator.
 	r.c.Warn("The old validator must be stopped and must stay stopped, across a reboot too.")
 	r.c.Println("  An unreachable host is not proof that it is stopped. On the old validator:")
 	r.c.Println("      " + ui.Bold + "systemctl disable --now monad-bft monad-execution" + ui.Reset + "   (and monad-rpc, if it runs there)")
@@ -189,10 +184,7 @@ func (r *Run) confirmPlan(restartOnly bool) error {
 				"Keep the old validator stopped. Check: systemctl status monad-bft monad-execution",
 				"Finish with: "+r.opt.Argv0+" --resume")
 		case started:
-			return ui.Die("Plan rejected, but the cutover had already begun; nothing more was changed.",
-				"Finish it with: "+r.opt.Argv0+" --resume",
-				"To roll back instead, restore this node's previous identity from: "+r.restoreFrom(),
-				"(see docs/recovery.md)")
+			return r.begunStop("Plan rejected, but the cutover had already begun; nothing more was changed.")
 		}
 		r.discardPlan()
 		return ui.Die("Plan rejected — nothing was changed.",
@@ -205,7 +197,7 @@ func (r *Run) confirmPlan(restartOnly bool) error {
 
 func (r *Run) cutover() error {
 	r.c.Phase(7, PhasesTotal, "CUTOVER")
-	if r.snapshotStatus == "bls-mismatch" && r.st.Get("cutover_started") != "1" {
+	if r.snapshotStatus == "bls-mismatch" && !r.begun() {
 		r.discardPlan()
 		return r.blsMismatch()
 	}
@@ -217,9 +209,8 @@ func (r *Run) cutover() error {
 		return err
 	}
 	if !restartOnly {
-		// Every file must still match the checksum recorded when it was
-		// prepared and confirmed, or already be in place from an earlier
-		// attempt, before any service is touched.
+		// The operator may have sat at the prompt for a while: look once more
+		// at everything that can still refuse, while refusing costs nothing.
 		if err := r.stagedCheck(r.d.SecpNew, r.p.SecpKey, "staged_secp_sha", "the SECP key"); err != nil {
 			return err
 		}
@@ -236,11 +227,7 @@ func (r *Run) cutover() error {
 		if err := r.checkOriginalFiles(); err != nil {
 			return err
 		}
-		// From here on the run mutates the live node: mark it, so a later run
-		// without --resume refuses to start fresh over a half-swapped identity.
-		// The operator may have sat at the prompt for a while: look once more
-		// at everything that can still refuse, while refusing costs nothing.
-		if r.st.Get("cutover_started") != "1" {
+		if !r.begun() {
 			if err := r.checkUnits(); err != nil {
 				return err
 			}
@@ -257,6 +244,8 @@ func (r *Run) cutover() error {
 				return err
 			}
 		}
+		// From here on the run changes the live node. The mark keeps a later
+		// run from starting fresh over a half-swapped identity.
 		if err := r.st.Set("cutover_started", "1"); err != nil {
 			return err
 		}
@@ -283,41 +272,25 @@ func (r *Run) cutover() error {
 	if !restartOnly {
 		r.backupPeers(cfg)
 
-		resume := r.opt.Argv0 + " --resume"
-		if err := r.placeOne(cfg, r.d.SecpNew, r.p.SecpKey, "staged_secp_sha", "SECP key"); err != nil {
-			if errors.Is(err, place.ErrNotPlaced) {
-				return ui.Die("Could not place the SECP key. Services are stopped; nothing has changed.",
-					"Fix the cause, then continue with: "+resume)
-			}
+		if err := r.placeOne(cfg, r.d.SecpNew, r.p.SecpKey, "staged_secp_sha", "SECP key",
+			"Could not place the SECP key."); err != nil {
 			return err
 		}
 		pauseAfterSecp(r)
-		if err := r.placeOne(cfg, r.d.BlsNew, r.p.BlsKey, "staged_bls_sha", "BLS key"); err != nil {
-			if errors.Is(err, place.ErrNotPlaced) {
-				return ui.Die("CRITICAL: the SECP key was placed but the BLS key was not.",
-					"This node now has a mismatched identity. Do NOT start the services.",
-					"Fix the cause, then continue with: "+resume,
-					"(it finishes placing the remaining files). To roll back instead,",
-					"restore this node's previous identity from: "+r.restoreFrom())
-			}
+		if err := r.placeOne(cfg, r.d.BlsNew, r.p.BlsKey, "staged_bls_sha", "BLS key",
+			"CRITICAL: the SECP key was placed but the BLS key was not."); err != nil {
 			return err
 		}
-		if err := r.placeOne(cfg, r.d.TomlNew, r.p.NodeToml, "staged_toml_sha", "node.toml"); err != nil {
-			if errors.Is(err, place.ErrNotPlaced) {
-				return ui.Die("CRITICAL: the keys were placed but node.toml was not.",
-					"Do NOT start the services with this key/config mismatch.",
-					"Fix the cause, then continue with: "+resume,
-					"(it finishes placing node.toml). To roll back instead, restore",
-					"this node's previous identity from: "+r.restoreFrom())
-			}
+		if err := r.placeOne(cfg, r.d.TomlNew, r.p.NodeToml, "staged_toml_sha", "node.toml",
+			"CRITICAL: the keys were placed but node.toml was not."); err != nil {
 			return err
 		}
 
-		// Stage boundary: the files are in place. Bringing the services back
-		// up is a separately resumable step, so an interruption here cannot
-		// leave the units masked with nothing left to unmask them.
+		// Bringing the services back up is resumable on its own, so an
+		// interruption here cannot leave the units masked for good.
 		if err := r.st.Set("swap_done", "1"); err != nil {
-			return err
+			return r.begunStop("Could not record the finished swap: "+err.Error(),
+				"The validator files are in place; the services are stopped and masked.")
 		}
 	}
 
@@ -377,7 +350,7 @@ func (r *Run) cutover() error {
 // files may already be replaced, and the refusal has to say so.
 func (r *Run) stagedCheck(staged, live, key, label string) error {
 	err := place.VerifyStagedOrPlaced(staged, live, r.st.Get(key), label)
-	if err == nil || r.st.Get("cutover_started") != "1" {
+	if err == nil || !r.begun() {
 		return err
 	}
 	// Gone from staging, so the file in place decides, and that one is read
@@ -445,25 +418,22 @@ func configDirFinding(p paths.Paths) []string {
 	}
 	return []string{
 		headline,
-		"The cutover writes there as root and follows no symbolic link on the way, so the",
-		"path must contain none. If the link is " + p.MonadHome + " or above it, set MONAD_HOME",
-		"to the real path (readlink -f shows it). If it is below, replace the link with the",
-		"real directory.",
+		"The cutover writes there as root, so the path must contain no symbolic link.",
+		"If the link is " + p.MonadHome + " or above it, set MONAD_HOME to the real path.",
+		"If it is below, replace the link with the real directory.",
 	}
 }
 
 // checkConfigDir refuses such a path while nothing has changed.
 func (r *Run) checkConfigDir() error {
-	f := configDirFinding(r.p)
-	if f == nil {
-		return nil
+	if f := configDirFinding(r.p); f != nil {
+		return r.refuse(f[0], f[1:]...)
 	}
-	return ui.Die(f[0], append(f[1:], "Nothing has been changed. Fix the path, then run "+r.opt.Argv0+" again.")...)
+	return nil
 }
 
 // openConfigDir opens the config directory for the swap and the checks
-// before the start. A failure here comes after the stop, so it says what
-// state the node is left in.
+// before the start. The services are down by then.
 func (r *Run) openConfigDir(swapped bool) (*place.Dir, error) {
 	d, err := place.OpenDir(r.p.ConfigDir)
 	if err == nil {
@@ -495,14 +465,20 @@ func (r *Run) configDirReplaced(swapped bool) error {
 		"Inspect the directory and see docs/recovery.md, then continue with: "+r.opt.Argv0+" --resume")
 }
 
-func (r *Run) placeOne(cfg *place.Dir, staged, live, key, label string) error {
+// placeOne puts one staged file into the config directory. notPlaced is the
+// headline when the copy failed and the live file is still the old one.
+func (r *Run) placeOne(cfg *place.Dir, staged, live, key, label, notPlaced string) error {
+	const left = "The services are stopped and masked. Do NOT start the services."
 	uid, gid, err := r.placementOwner()
 	if err != nil {
-		return err
+		return r.begunStop(notPlaced, "Cause: "+err.Error(), left)
 	}
 	already, err := place.VerifiedOwned(staged, cfg, filepath.Base(live), r.st.Get(key), label, r.restoreFrom(), uid, gid)
+	if errors.Is(err, place.ErrNotPlaced) {
+		return r.begunStop(notPlaced, left)
+	}
 	if err != nil {
-		return err
+		return r.begunStop(err.Error(), left)
 	}
 	if already {
 		r.c.OK(label + " already in place from a previous cutover attempt")
@@ -520,32 +496,27 @@ func premasked(pre string) map[string]bool {
 	return m
 }
 
-// maskServices masks the units before the swap. A reboot between the three
-// file swaps would otherwise let systemd start the units with a half-swapped
-// identity: stopping a unit does not stop it coming back on boot. Masking
-// does, and it survives a reboot (a --runtime mask does not). Units already
-// masked before this run are recorded so they are not unmasked afterwards.
+// maskServices masks the units before the swap, so a reboot between the
+// three files cannot start a half-swapped identity. Stopping alone does not
+// prevent that, and neither does a --runtime mask.
 func (r *Run) maskServices() error {
+	const untouched = "This attempt has stopped no service and placed no file."
 	r.c.Step("MASK MONAD SERVICES")
-	// Record what the operator had already masked BEFORE masking anything.
-	// If the observation were written after the first mask, an interruption
-	// in between would leave a resume reading this run's own masks as the
-	// operator's, and it would then refuse to unmask them.
+	// What the operator had masked is recorded BEFORE masking anything: after
+	// an interruption in between, a resume would take this run's own masks
+	// for the operator's and never unmask them.
 	if r.st.Get("mask_observed") != "1" {
 		var pre []string
 		for _, u := range r.units() {
 			masked, err := systemd.Masked(u)
 			if err != nil {
-				return err
+				return r.begunStop("Could not check the masks: "+err.Error(), untouched)
 			}
 			if masked {
 				pre = append(pre, u)
 			}
 		}
-		if err := r.st.Set("premasked_units", strings.Join(pre, " ")); err != nil {
-			return err
-		}
-		if err := r.st.Set("mask_observed", "1"); err != nil {
+		if err := r.st.SetAll([][2]string{{"premasked_units", strings.Join(pre, " ")}, {"mask_observed", "1"}}...); err != nil {
 			return err
 		}
 	}
@@ -553,17 +524,14 @@ func (r *Run) maskServices() error {
 	for _, u := range r.units() {
 		masked, err := systemd.Masked(u)
 		if err != nil {
-			return err
+			return r.begunStop("Could not check the masks: "+err.Error(), untouched)
 		}
 		if !masked {
-			return ui.Die("Could not mask "+u+" — refusing to start the swap.",
-				"Without a mask, a reboot mid-swap would start this node with a",
-				"half-swapped identity. Nothing has been changed.",
+			return r.begunStop("Could not mask "+u+" — refusing to start the swap.",
+				"Without a mask, a reboot mid-swap would start a half-swapped identity.",
+				untouched,
 				"Check: systemctl mask "+unitList(r.units()))
 		}
-	}
-	if err := r.st.Set("services_masked", "1"); err != nil {
-		return err
 	}
 	r.c.OK("Services masked for the swap")
 	return nil
@@ -571,23 +539,27 @@ func (r *Run) maskServices() error {
 
 func (r *Run) stopServices() error {
 	r.c.Step("STOP MONAD SERVICES")
+	refuse := func(cause string) error {
+		return r.begunStop("Could not stop all services; refusing to swap files.", "Cause: "+cause,
+			"The units are masked; this attempt has placed no file.",
+			"Check: systemctl status "+unitList(r.units()))
+	}
 	if err := systemd.Stop(r.c.Out, r.units()...); err != nil {
-		return ui.Die("Could not stop all services; refusing to swap files.", "Check systemd, then continue with: "+r.opt.Argv0+" --resume")
+		return refuse("systemctl stop: " + err.Error())
 	}
 	r.sleep(time.Second)
-	still := false
+	var running []string
 	for _, u := range r.units() {
 		active, err := systemd.ActiveState(u)
 		if err != nil {
-			return err
+			return refuse(err.Error())
 		}
 		if active != "inactive" && active != "failed" {
-			still = true
-			r.c.Warn(u + " still running")
+			running = append(running, u+" is "+active)
 		}
 	}
-	if still {
-		return ui.Die("Could not stop all services")
+	if len(running) > 0 {
+		return refuse(strings.Join(running, ", "))
 	}
 	r.c.OK("Services stopped")
 	return nil
@@ -605,7 +577,8 @@ func (r *Run) unmaskServices() error {
 		systemd.Unmask(u)
 		masked, err := systemd.Masked(u)
 		if err != nil {
-			return err
+			return r.begunStop("Could not check the masks: "+err.Error(),
+				"The validator files are in place; this attempt has started no service.")
 		}
 		if masked {
 			failed = append(failed, u)
@@ -616,7 +589,7 @@ func (r *Run) unmaskServices() error {
 			"The keys and config are in place but these units cannot start while",
 			"masked. Unmask them, then finish with: "+r.opt.Argv0+" --resume")
 	}
-	return r.st.Set("services_masked", "0")
+	return nil
 }
 
 // verifyLiveIdentity: the swap may have happened in an earlier run, possibly
@@ -624,22 +597,24 @@ func (r *Run) unmaskServices() error {
 // was placed.
 func (r *Run) verifyLiveIdentity(cfg *place.Dir) error {
 	r.c.Step("VERIFY PLACED IDENTITY")
-	if err := place.CheckLive(cfg, filepath.Base(r.p.SecpKey), r.st.Get("staged_secp_sha"), "the SECP key", r.restoreFrom()); err != nil {
-		return err
-	}
-	if err := place.CheckLive(cfg, filepath.Base(r.p.BlsKey), r.st.Get("staged_bls_sha"), "the BLS key", r.restoreFrom()); err != nil {
-		return err
-	}
-	if err := place.CheckLive(cfg, filepath.Base(r.p.NodeToml), r.st.Get("staged_toml_sha"), "node.toml", r.restoreFrom()); err != nil {
-		return err
+	stop := func(err error) error {
+		return r.begunStop(err.Error(), "Refusing to start the services. Do NOT start them by hand.")
 	}
 	uid, gid, err := r.placementOwner()
 	if err != nil {
-		return err
+		return stop(err)
 	}
-	for _, p := range []string{r.p.SecpKey, r.p.BlsKey, r.p.NodeToml} {
-		if err := cfg.CheckMetadata(filepath.Base(p), uid, gid); err != nil {
-			return err
+	for _, f := range []struct{ live, sha, label string }{
+		{r.p.SecpKey, "staged_secp_sha", "the SECP key"},
+		{r.p.BlsKey, "staged_bls_sha", "the BLS key"},
+		{r.p.NodeToml, "staged_toml_sha", "node.toml"},
+	} {
+		name := filepath.Base(f.live)
+		if err := place.CheckLive(cfg, name, r.st.Get(f.sha), f.label, r.restoreFrom()); err != nil {
+			return stop(err)
+		}
+		if err := cfg.CheckMetadata(name, uid, gid); err != nil {
+			return stop(err)
 		}
 	}
 	r.c.OK("Live identity matches what was placed")
@@ -728,11 +703,9 @@ func (r *Run) verify() error {
 	return nil
 }
 
-// postVerify is the hard health gate after cutover: `systemctl start`
-// returning success does not mean the services survived their first
-// seconds. Wait, then require consensus and execution to be active. RPC may
-// be deliberately masked by the operator; that choice is preserved without
-// treating a stopped validator as healthy.
+// postVerify requires consensus and execution to be active a few seconds
+// after the start, as `systemctl start` succeeding does not mean they
+// survived. A deliberately masked or stopped RPC is left alone.
 func (r *Run) postVerify() error {
 	r.c.Step("POST-CUTOVER VERIFICATION")
 	r.sleep(r.p.HealthWait)
@@ -762,10 +735,8 @@ func (r *Run) postVerify() error {
 	}
 	r.c.OK("All required services active")
 
-	// Active units and a synced, participating node are two different
-	// results. Give sync a bounded window instead of judging it five seconds
-	// in, and if it still has not caught up, say so rather than declaring
-	// success.
+	// Active units are not yet a synced node. Sync gets a bounded window,
+	// and a node that has not caught up by then is reported as pending.
 	r.verifyPending = false
 	r.syncSkipped = false
 	haveStatus := monad.Have("monad-status")
@@ -911,8 +882,7 @@ func (r *Run) checkUptimeAPI() {
 }
 
 // refreshKeyBackups re-exports official-format key backups from the live
-// validator keys. It returns an error so the caller keeps the resume state;
-// otherwise the printed --resume advice would find nothing to resume.
+// validator keys. On an error the caller keeps the state for a --resume.
 func (r *Run) refreshKeyBackups() error {
 	r.c.Step("REFRESH KEY BACKUPS")
 	if err := place.PrivateDir(r.p.BackupRoot); err != nil {
@@ -1021,29 +991,23 @@ func (r *Run) refreshPubkeyList() {
 var ErrVerificationPending = errors.New("sync verification pending")
 
 func (r *Run) finish() error {
-	for _, f := range []string{r.d.SecpNew, r.d.BlsNew, r.d.TomlNew} {
-		_ = os.Remove(f)
-	}
+	r.removeStaged()
 
-	// The swap succeeded either way; only sync is unconfirmed. Keep the
-	// resume state so a later run re-checks, and do not print an
-	// unconditional success.
+	// Only sync is unconfirmed: the state is kept so a --resume re-checks.
 	if r.verifyPending {
 		r.c.Blank()
 		r.c.Warn(ui.Bold + "CUTOVER COMPLETE — VERIFICATION PENDING" + ui.Reset)
-		r.c.Println("  The validator keys and config are in place and the services are")
-		if len(r.pendingWhy) > 0 {
-			r.c.Println("  running.")
-			for _, l := range r.pendingWhy {
-				r.c.Println("  " + l)
+		r.c.Println("  The validator keys and config are in place and the services are running.")
+		why := r.pendingWhy
+		if len(why) == 0 {
+			why = []string{
+				"The node has not reported in-sync yet, which is normal shortly after a migration.",
+				"Re-check sync before closing the migration:  " + ui.Bold + r.opt.Argv0 + " --resume" + ui.Reset,
 			}
-			r.c.Blank()
-			return ErrVerificationPending
 		}
-		r.c.Println("  running. The node has not reported in-sync yet, which is normal for")
-		r.c.Println("  a short while after a migration.")
-		r.c.Blank()
-		r.c.Println("  Re-check sync before closing the migration:  " + ui.Bold + r.opt.Argv0 + " --resume" + ui.Reset)
+		for _, l := range why {
+			r.c.Println("  " + l)
+		}
 		r.c.Blank()
 		return ErrVerificationPending
 	}
@@ -1071,7 +1035,9 @@ func (r *Run) finish() error {
 	r.c.Warn("If you have downstream full nodes, update this validator's")
 	r.c.Println("  name record in their node.toml to maintain connectivity.")
 
-	r.rpcClosingNote()
+	r.c.Blank()
+	r.c.Warn("Block public access to RPC and metrics ports (8080, 8081, 9143, etc.).")
+	r.c.Println("  Allow trusted sources only.")
 
 	r.c.Blank()
 	r.c.Warn("VDP: validators are required to push metrics to Monad Foundation's")
@@ -1079,22 +1045,4 @@ func (r *Run) finish() error {
 	r.c.Println("  https://docs.monad.xyz/node-ops/validator-delegation-program")
 	r.c.Blank()
 	return nil
-}
-
-// rpcClosingNote is raised after the promotion, alongside the other things
-// the operator now has to go and do. By this point the machine is a
-// validator, which is when an exposed RPC port actually matters.
-func (r *Run) rpcClosingNote() {
-	r.c.Blank()
-	r.c.Warn("Block public access to RPC and metrics ports (8080, 8081, 9143, etc.).")
-	r.c.Println("  Allow trusted sources only.")
-}
-
-// portsText renders the checked port list for messages.
-func portsText() string {
-	parts := make([]string, len(rpcports.Ports))
-	for i, p := range rpcports.Ports {
-		parts[i] = fmt.Sprint(p)
-	}
-	return strings.Join(parts, " ")
 }
