@@ -209,6 +209,11 @@ func (s Store) lines() ([]string, error) {
 	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n"), nil
 }
 
+func (s Store) unreadable(err error) error {
+	return ui.Die("Could not read "+s.dir.File+": "+err.Error(),
+		"It was left as it is; see docs/recovery.md.")
+}
+
 // Get returns the value stored under key, "" when absent. A duplicated key
 // yields every value joined by newlines, which no field shape accepts, so a
 // tampered file with repeated keys is refused by validation rather than
@@ -234,8 +239,7 @@ func (s Store) SetAll(pairs ...[2]string) error {
 	// Writing over a record that could not be read would lose it.
 	lines, err := s.lines()
 	if err != nil {
-		return ui.Die("Could not read "+s.dir.File+": "+err.Error(),
-			"It was left as it is; see docs/recovery.md.")
+		return s.unreadable(err)
 	}
 	for _, p := range pairs {
 		// One of these would be read back as another key or another value.
@@ -366,6 +370,10 @@ func (s Store) CheckLastStep(val, backupRoot string) error {
 func (s Store) ValidateConsistency(backupRoot string) error {
 	if !s.Exists() {
 		return nil
+	}
+	// Get reads an unreadable file as empty, which would look like no run.
+	if _, err := s.lines(); err != nil {
+		return s.unreadable(err)
 	}
 	for _, key := range []string{"cutover_started", "rpc_inactive", "rpc_absent", "backups_exported", "sync_skipped"} {
 		if err := s.check(key, s.Get(key), flagRe, backupRoot); err != nil {

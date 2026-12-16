@@ -598,7 +598,8 @@ func (r *Run) unmaskServices() error {
 func (r *Run) verifyLiveIdentity(cfg *place.Dir) error {
 	r.c.Step("VERIFY PLACED IDENTITY")
 	stop := func(err error) error {
-		return r.begunStop(err.Error(), "Refusing to start the services. Do NOT start them by hand.")
+		return r.begunStop(err.Error(), "Refusing to start the services. Do NOT start them by hand.",
+			"If a file was edited, first put back the one the cutover placed: --resume refuses until it matches.")
 	}
 	uid, gid, err := r.placementOwner()
 	if err != nil {

@@ -44,6 +44,11 @@ completed and the last row applies.
   `--resume` to recheck. Keep RPC closed to the public.
 - Backup export failed: preserve the validator backup files you supplied and
   the timestamped `.bak` copies. Fix the reported cause, then run `--resume`.
+- The state file is refused or cannot be read: look at the units and the
+  journal, and compare the live keys and `node.toml` with the backup. If they
+  are the same and the validator never ran here, move the state file aside
+  and start a fresh run. Otherwise keep it and treat the node as in the last
+  row above.
 - The config directory was replaced or cannot be opened: the message names
   the part of `/home/monad/monad-bft/config` that is a symbolic link or not
   a directory, or says the path no longer leads to the directory the run

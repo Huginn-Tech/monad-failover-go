@@ -296,13 +296,13 @@ func TestKeyToolAnotherAccountCouldReplaceIsFound(t *testing.T) {
 		}
 	}
 	uid := os.Geteuid()
-	if got := toolFault(tool, uid, base); got != "" {
+	if got := toolFault(tool, tool, uid, base); got != "" {
 		t.Fatalf("a private tool was refused: %s", got)
 	}
-	if got := toolFault(tool, uid+1, base); !strings.Contains(got, "is owned by uid") {
+	if got := toolFault(tool, tool, uid+1, base); !strings.Contains(got, "is owned by uid") {
 		t.Errorf("foreign owner: %q", got)
 	}
-	if got := toolFault(bin, uid, base); !strings.Contains(got, "is not a regular file") {
+	if got := toolFault(bin, bin, uid, base); !strings.Contains(got, "is not a regular file") {
 		t.Errorf("a directory as the tool: %q", got)
 	}
 	for _, tc := range []struct {
@@ -320,10 +320,27 @@ func TestKeyToolAnotherAccountCouldReplaceIsFound(t *testing.T) {
 		if err := os.Chmod(tc.path, tc.mode); err != nil {
 			t.Fatal(err)
 		}
-		if got, want := toolFault(tool, uid, base), tc.path+" is open to group or others "+tc.want; got != want {
+		if got, want := toolFault(tool, tool, uid, base), tc.path+" is open to group or others "+tc.want; got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
 		os.Chmod(tc.path, 0o700)
+	}
+
+	// A good tool behind a link: whoever can write where the link is chooses
+	// what the name leads to.
+	links := filepath.Join(base, "links")
+	if err := os.Mkdir(links, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(links, "mf-key-tool")
+	if got := toolFault(link, tool, uid, base); got != "" {
+		t.Errorf("a link in a private directory was refused: %s", got)
+	}
+	if err := os.Chmod(links, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := toolFault(link, tool, uid, base), links+" is open to group or others (mode 777)"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
