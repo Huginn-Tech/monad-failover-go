@@ -5,8 +5,9 @@ This page says what it touches and where its limits are.
 
 ## What it touches
 
-- **Reads** `KEYSTORE_PASSWORD` from `/home/monad/.env`, without executing the
-  file, and your `secp-backup` / `bls-backup`.
+- **Reads** this node's config and keystores, your `secp-backup` /
+  `bls-backup`, and `KEYSTORE_PASSWORD` from `/home/monad/.env`, without
+  executing the file.
 - **Writes** to `/home/monad/monad-bft/config`, `/home/monad/pubkey-secp-bls`
   and its own root-only directory, `/var/lib/monad-failover`.
 - **Manages** the `monad-bft`, `monad-execution` and `monad-rpc` units, no
@@ -15,14 +16,15 @@ This page says what it touches and where its limits are.
   `monad-sign-name-record`, `monad-status` and `clear`, never through a shell.
 - **Connects** to:
   - `ifconfig.me`, `api.ipify.org` and `icanhazip.com` for the public IP;
-    their answers must agree
+    those that answer must agree
   - `bucket.monadinfra.com` for the Foundation's validator data
   - the Foundation's public RPCs, only when `monad-status` gives no usable
     answer
-  - `validator-api.huginn.tech`, run by Huginn, for the uptime of your public
+  - `validator-api.huginn.tech` (testnet:
+    `validator-api-testnet.huginn.tech`), run by Huginn, for the uptime of your public
     key after the switch
 
-There is no telemetry. Keys and passwords are never sent anywhere or written
+There is no telemetry. Secret keys and passwords are never sent anywhere or written
 to the log.
 
 ## Secrets
@@ -30,13 +32,14 @@ to the log.
 - `secp-backup` and `bls-backup` are **unencrypted**, both yours and the
   copies the tool exports. Whoever has them has the validator. Keep copies in
   an encrypted place off the server.
-- `monad-keystore` takes the password and the IKM as command-line arguments.
-  While it runs, local users and software that records process arguments can
+- `monad-keystore` takes the password and the IKM as command-line arguments,
+  `monad-sign-name-record` the password. While they run, local users and software that records process arguments can
   see them. This comes from the Monad CLI. Mounting `/proc` with `hidepid=2`
   hides them from other users.
 - In its own memory the tool zeroes its buffers after use, disables core dumps
-  and tries to lock its memory. This is best effort: a run ended by a signal
-  does not zero them, and root can always read them.
+  and tries to lock its memory. This is best effort: copies passed to the Monad
+  tools are not zeroed, nor is anything when a signal ends the run, and root
+  can always read them.
 
 ## The switch
 
@@ -52,16 +55,16 @@ to the log.
   and a fresh run is refused while another is active or a switch is
   unfinished.
 
-The `monad` account owns the config directory and can change its files once
-the node runs. To rule that out, make the directory root-owned with read and
-execute for `monad`.
+The `monad` account owns the config directory and its files and can change
+them after the last check. A root-owned directory, with read and execute for
+`monad`, only stops it from replacing files.
 
 ## Verifying what you run
 
 The build is reproducible: building the tag with the Go version in the README
 gives the checksum in the README. The code uses only the Go standard library.
 The parts that handle keys and replace files are `internal/monad`,
-`internal/place` and `internal/promote`.
+`internal/nodeconf`, `internal/place` and `internal/promote`.
 
 ## Reporting a vulnerability
 

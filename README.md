@@ -6,7 +6,7 @@
 
 Moves a Monad validator onto a synced full node, following the official
 [node migration](https://docs.monad.xyz/node-ops/node-recovery/node-migration)
-procedure. It runs on the target node and needs only your validator key
+procedure. It runs on the target node and works from your validator key
 backups, so it also works when the old server is gone.
 
 ![monad-failover moving a testnet validator onto a synced full node](docs/testnet-run.svg)
@@ -25,15 +25,20 @@ A testnet run. Host name and IP address are replaced, waits are shortened.
   from that address yet.
 - **Your validator's `secp-backup` and `bls-backup`**, the text backups, in
   a directory of their own on that node: root-owned, directory `700`, files
-  `600`. They are unencrypted secrets.
-- **The old validator stopped, and unable to start again:**
+  `600`. Not `/opt/monad/backup`, which holds that node's own keys. They are
+  unencrypted secrets.
+- **The validator's beneficiary address, `node_name` and public keys**, from
+  your own records.
+- **The old validator stopped before you confirm the plan, and unable to
+  start again.** On the old server:
 
   ```bash
   systemctl disable --now monad-bft monad-execution monad-rpc
   ```
 
-  Omit `monad-rpc` if it is not installed. A server you cannot reach is not
-  proof that it is stopped.
+  Omit `monad-rpc` if it is not installed. If you cannot log in, power the
+  server off from the provider's panel and keep it off: at boot it would
+  start as the validator again.
 
 ## Install
 
@@ -75,15 +80,15 @@ monad-failover --backup-dir /path/to/validator-backups
 |---|---|
 | `--dry-run` | Checks only; nothing is changed |
 | `--backup-dir PATH` | Directory holding the validator's two backup files |
-| `--beneficiary 0xADDRESS` | Beneficiary address. Blank keeps the one in this node's config |
+| `--beneficiary 0xADDRESS` | Beneficiary address. If omitted, the run asks; Enter keeps this node's |
 | `--node-name NAME` | `node_name` taken over from the old validator |
 | `--seq N` | Name record sequence: higher than any this validator has used |
 | `--public-ip IP` | Only when detection fails or is wrong |
 | `--resume` | Continue an interrupted run |
 | `--version` | Print the tool version |
 
-The tool suggests the next sequence number from the Foundation's validator
-data. If you know this validator has used a higher one, enter a number above
+The tool suggests the next sequence number when the Foundation's validator
+data lists your key. If you know this validator has used a higher one, enter a number above
 that.
 
 ## What the run does
@@ -92,7 +97,7 @@ that.
    imports the validator keys into a root-only directory and signs the name
    record.
 2. **Shows the plan.** Compare the IP, both public keys, sequence, beneficiary
-   and node name. Answering no removes everything it prepared.
+   and node name. Answering no removes the staged keys and config.
 3. **Switches.** Stops the services, places the keys and config, starts the
    node as the validator and checks services, peers and sync.
 
@@ -104,9 +109,9 @@ tool says to.
 
 | Exit code | Meaning |
 |---|---|
-| `0` | Migration complete |
-| `1` | Stopped. The last lines say why and give the next command |
-| `2` | The switch is done and the services run, but sync is not confirmed yet. Run `--resume` again later |
+| `0` | Migration complete, or dry run passed |
+| `1` | Stopped, or dry run failed. The last lines say why |
+| `2` | The switch is done and the services run, but sync is not confirmed yet. Run `--resume` again in a few minutes. If peers do not answer, waiting does not help: follow [these steps](docs/recovery.md#peers-do-not-answer-after-the-cutover) |
 
 When `--resume` cannot finish, see [docs/recovery.md](docs/recovery.md).
 Logs and backups are under `/var/lib/monad-failover/`.
@@ -127,8 +132,8 @@ Logs and backups are under `/var/lib/monad-failover/`.
 | | Supported |
 |---|---|
 | `node.toml` endpoint | `self_address = "IP:8000"`, or `self_address = "IP"` with `self_tcp_port = 8000`; `self_auth_port = 8001` |
-| Not supported | Custom P2P ports, direct UDP, encrypted TCP, symbolic links in the config path, for `.env` or for key files |
-| `monad-rpc` | Optional. Left as found |
+| Not supported | Custom P2P ports, direct UDP, encrypted TCP, symbolic links in the config path or for `.env`, `node.toml`, `id-secp` and `id-bls` |
+| `monad-rpc` | Optional. Stopped for the switch, then left as found |
 | Sync check | `monad-status`, or the local RPC on port 8080 compared with public RPCs |
 
 ## More
