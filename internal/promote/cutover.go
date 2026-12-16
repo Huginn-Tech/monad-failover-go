@@ -186,10 +186,7 @@ func (r *Run) confirmPlan(restartOnly bool) error {
 				"Keep the old validator stopped. Check: systemctl status monad-bft monad-execution",
 				"Finish with: "+r.opt.Argv0+" --resume")
 		case started:
-			return ui.Die("Plan rejected, but the cutover had already begun; nothing more was changed.",
-				"Finish it with: "+r.opt.Argv0+" --resume",
-				"To roll back instead, restore this node's previous identity from: "+r.restoreFrom(),
-				"(see docs/recovery.md)")
+			return r.begunStop("Plan rejected, but the cutover had already begun; nothing more was changed.")
 		}
 		r.discardPlan()
 		return ui.Die("Plan rejected — nothing was changed.",
@@ -280,33 +277,17 @@ func (r *Run) cutover() error {
 	if !restartOnly {
 		r.backupPeers(cfg)
 
-		resume := r.opt.Argv0 + " --resume"
-		if err := r.placeOne(cfg, r.d.SecpNew, r.p.SecpKey, "staged_secp_sha", "SECP key"); err != nil {
-			if errors.Is(err, place.ErrNotPlaced) {
-				return ui.Die("Could not place the SECP key. Services are stopped; nothing has changed.",
-					"Fix the cause, then continue with: "+resume)
-			}
+		if err := r.placeOne(cfg, r.d.SecpNew, r.p.SecpKey, "staged_secp_sha", "SECP key",
+			"Could not place the SECP key."); err != nil {
 			return err
 		}
 		pauseAfterSecp(r)
-		if err := r.placeOne(cfg, r.d.BlsNew, r.p.BlsKey, "staged_bls_sha", "BLS key"); err != nil {
-			if errors.Is(err, place.ErrNotPlaced) {
-				return ui.Die("CRITICAL: the SECP key was placed but the BLS key was not.",
-					"This node now has a mismatched identity. Do NOT start the services.",
-					"Fix the cause, then continue with: "+resume,
-					"(it finishes placing the remaining files). To roll back instead,",
-					"restore this node's previous identity from: "+r.restoreFrom())
-			}
+		if err := r.placeOne(cfg, r.d.BlsNew, r.p.BlsKey, "staged_bls_sha", "BLS key",
+			"CRITICAL: the SECP key was placed but the BLS key was not."); err != nil {
 			return err
 		}
-		if err := r.placeOne(cfg, r.d.TomlNew, r.p.NodeToml, "staged_toml_sha", "node.toml"); err != nil {
-			if errors.Is(err, place.ErrNotPlaced) {
-				return ui.Die("CRITICAL: the keys were placed but node.toml was not.",
-					"Do NOT start the services with this key/config mismatch.",
-					"Fix the cause, then continue with: "+resume,
-					"(it finishes placing node.toml). To roll back instead, restore",
-					"this node's previous identity from: "+r.restoreFrom())
-			}
+		if err := r.placeOne(cfg, r.d.TomlNew, r.p.NodeToml, "staged_toml_sha", "node.toml",
+			"CRITICAL: the keys were placed but node.toml was not."); err != nil {
 			return err
 		}
 
@@ -314,7 +295,8 @@ func (r *Run) cutover() error {
 		// up is a separately resumable step, so an interruption here cannot
 		// leave the units masked with nothing left to unmask them.
 		if err := r.st.Set("swap_done", "1"); err != nil {
-			return err
+			return r.begunStop("Could not record the finished swap: "+err.Error(),
+				"The validator files are in place; the services are stopped and masked.")
 		}
 	}
 
@@ -490,14 +472,20 @@ func (r *Run) configDirReplaced(swapped bool) error {
 		"Inspect the directory and see docs/recovery.md, then continue with: "+r.opt.Argv0+" --resume")
 }
 
-func (r *Run) placeOne(cfg *place.Dir, staged, live, key, label string) error {
+// placeOne puts one staged file into the config directory. notPlaced is the
+// headline when the copy failed and the live file is still the old one.
+func (r *Run) placeOne(cfg *place.Dir, staged, live, key, label, notPlaced string) error {
+	const left = "The services are stopped and masked. Do NOT start the services."
 	uid, gid, err := r.placementOwner()
 	if err != nil {
-		return err
+		return r.begunStop(notPlaced, "Cause: "+err.Error(), left)
 	}
 	already, err := place.VerifiedOwned(staged, cfg, filepath.Base(live), r.st.Get(key), label, r.restoreFrom(), uid, gid)
+	if errors.Is(err, place.ErrNotPlaced) {
+		return r.begunStop(notPlaced, left)
+	}
 	if err != nil {
-		return err
+		return r.begunStop(err.Error(), left)
 	}
 	if already {
 		r.c.OK(label + " already in place from a previous cutover attempt")
@@ -521,6 +509,7 @@ func premasked(pre string) map[string]bool {
 // does, and it survives a reboot (a --runtime mask does not). Units already
 // masked before this run are recorded so they are not unmasked afterwards.
 func (r *Run) maskServices() error {
+	const untouched = "This attempt has stopped no service and placed no file."
 	r.c.Step("MASK MONAD SERVICES")
 	// Record what the operator had already masked BEFORE masking anything.
 	// If the observation were written after the first mask, an interruption
@@ -531,7 +520,7 @@ func (r *Run) maskServices() error {
 		for _, u := range r.units() {
 			masked, err := systemd.Masked(u)
 			if err != nil {
-				return err
+				return r.begunStop("Could not check the masks: "+err.Error(), untouched)
 			}
 			if masked {
 				pre = append(pre, u)
@@ -545,12 +534,12 @@ func (r *Run) maskServices() error {
 	for _, u := range r.units() {
 		masked, err := systemd.Masked(u)
 		if err != nil {
-			return err
+			return r.begunStop("Could not check the masks: "+err.Error(), untouched)
 		}
 		if !masked {
-			return ui.Die("Could not mask "+u+" — refusing to start the swap.",
-				"Without a mask, a reboot mid-swap would start this node with a",
-				"half-swapped identity. Nothing has been changed.",
+			return r.begunStop("Could not mask "+u+" — refusing to start the swap.",
+				"Without a mask, a reboot mid-swap would start a half-swapped identity.",
+				untouched,
 				"Check: systemctl mask "+unitList(r.units()))
 		}
 	}
@@ -560,23 +549,27 @@ func (r *Run) maskServices() error {
 
 func (r *Run) stopServices() error {
 	r.c.Step("STOP MONAD SERVICES")
+	refuse := func(cause string) error {
+		return r.begunStop("Could not stop all services; refusing to swap files.", "Cause: "+cause,
+			"The units are masked; this attempt has placed no file.",
+			"Check: systemctl status "+unitList(r.units()))
+	}
 	if err := systemd.Stop(r.c.Out, r.units()...); err != nil {
-		return ui.Die("Could not stop all services; refusing to swap files.", "Check systemd, then continue with: "+r.opt.Argv0+" --resume")
+		return refuse("systemctl stop: " + err.Error())
 	}
 	r.sleep(time.Second)
-	still := false
+	var running []string
 	for _, u := range r.units() {
 		active, err := systemd.ActiveState(u)
 		if err != nil {
-			return err
+			return refuse(err.Error())
 		}
 		if active != "inactive" && active != "failed" {
-			still = true
-			r.c.Warn(u + " still running")
+			running = append(running, u+" is "+active)
 		}
 	}
-	if still {
-		return ui.Die("Could not stop all services")
+	if len(running) > 0 {
+		return refuse(strings.Join(running, ", "))
 	}
 	r.c.OK("Services stopped")
 	return nil
@@ -594,7 +587,8 @@ func (r *Run) unmaskServices() error {
 		systemd.Unmask(u)
 		masked, err := systemd.Masked(u)
 		if err != nil {
-			return err
+			return r.begunStop("Could not check the masks: "+err.Error(),
+				"The validator files are in place; this attempt has started no service.")
 		}
 		if masked {
 			failed = append(failed, u)
@@ -613,22 +607,24 @@ func (r *Run) unmaskServices() error {
 // was placed.
 func (r *Run) verifyLiveIdentity(cfg *place.Dir) error {
 	r.c.Step("VERIFY PLACED IDENTITY")
-	if err := place.CheckLive(cfg, filepath.Base(r.p.SecpKey), r.st.Get("staged_secp_sha"), "the SECP key", r.restoreFrom()); err != nil {
-		return err
-	}
-	if err := place.CheckLive(cfg, filepath.Base(r.p.BlsKey), r.st.Get("staged_bls_sha"), "the BLS key", r.restoreFrom()); err != nil {
-		return err
-	}
-	if err := place.CheckLive(cfg, filepath.Base(r.p.NodeToml), r.st.Get("staged_toml_sha"), "node.toml", r.restoreFrom()); err != nil {
-		return err
+	stop := func(err error) error {
+		return r.begunStop(err.Error(), "Refusing to start the services. Do NOT start them by hand.")
 	}
 	uid, gid, err := r.placementOwner()
 	if err != nil {
-		return err
+		return stop(err)
 	}
-	for _, p := range []string{r.p.SecpKey, r.p.BlsKey, r.p.NodeToml} {
-		if err := cfg.CheckMetadata(filepath.Base(p), uid, gid); err != nil {
-			return err
+	for _, f := range []struct{ live, sha, label string }{
+		{r.p.SecpKey, "staged_secp_sha", "the SECP key"},
+		{r.p.BlsKey, "staged_bls_sha", "the BLS key"},
+		{r.p.NodeToml, "staged_toml_sha", "node.toml"},
+	} {
+		name := filepath.Base(f.live)
+		if err := place.CheckLive(cfg, name, r.st.Get(f.sha), f.label, r.restoreFrom()); err != nil {
+			return stop(err)
+		}
+		if err := cfg.CheckMetadata(name, uid, gid); err != nil {
+			return stop(err)
 		}
 	}
 	r.c.OK("Live identity matches what was placed")

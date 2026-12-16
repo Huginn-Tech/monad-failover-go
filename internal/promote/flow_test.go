@@ -904,7 +904,9 @@ func TestMaskThatDoesNotTakeEffectStopsBeforeSwap(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "Could not mask monad-bft — refusing to start the swap.", "Nothing has been changed.")
+	expect(t, out, "Could not mask monad-bft — refusing to start the swap.",
+		"This attempt has stopped no service and placed no file.", "monad-failover --resume")
+	reject(t, out, "Nothing has been changed.")
 	if strings.Contains(h.mockLog(), "systemctl stop") {
 		t.Error("services stopped without a mask")
 	}

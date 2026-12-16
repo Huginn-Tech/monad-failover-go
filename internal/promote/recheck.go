@@ -29,6 +29,16 @@ func (r *Run) refuse(headline string, lines ...string) error {
 	return ui.Die(headline, append(lines, last)...)
 }
 
+// begunStop is a stop after the cutover was marked as begun. Whatever the
+// cause, the ways out are --resume or a restore by hand, never a fresh run.
+func (r *Run) begunStop(headline string, lines ...string) error {
+	return ui.Die(headline, append(lines,
+		"To finish the cutover, run: "+r.opt.Argv0+" --resume",
+		"To roll back instead, and only if the validator never ran on this server,",
+		"restore this node's previous identity from: "+r.restoreFrom(),
+		"(docs/recovery.md)")...)
+}
+
 // freshPlan is what to do when a prepared plan can no longer be used and
 // nothing on the node has changed yet. It reads the same whether or not the
 // operator has already stopped the old validator.
