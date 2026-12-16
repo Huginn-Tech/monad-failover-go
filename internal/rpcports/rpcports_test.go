@@ -60,7 +60,7 @@ func TestExposedFromPartialReadIsAnError(t *testing.T) {
 		return io.MultiReader(strings.NewReader(readable), iotest.ErrReader(errors.New("read failed")))
 	}
 	whole := header4 + line4("00000000", "1F90", "0A")
-	if got, err := exposedFrom(broken(header4+line4("0100007F", "1F90", "0A"))); err == nil || got != nil {
+	if got, err := exposedFrom(broken(header4 + line4("0100007F", "1F90", "0A"))); err == nil || got != nil {
 		t.Errorf("tcp4 cut short: got %v, %v", got, err)
 	}
 	if got, err := exposedFrom(strings.NewReader(whole), broken(header6)); err == nil || got != nil {
