@@ -54,6 +54,12 @@ jobs:
       - name: Root ownership regressions
         run: sudo "$(command -v go)" test ./internal/place -run 'TestPrivateDirForeignOwnerRoot|TestPlacedOwnershipRoot'
 
+      - name: monad-status runs as the monad user
+        run: |
+          sudo useradd --system --user-group monad
+          sudo "$(command -v go)" test ./internal/monad -run TestStatusRunsAsMonadRoot -v | tee status.log
+          grep -q -- '--- PASS: TestStatusRunsAsMonadRoot' status.log
+
       # Last, so a stale checksum does not hide the test results.
       - name: README checksum matches the release build
         run: |

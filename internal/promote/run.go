@@ -171,11 +171,11 @@ func (r *Run) Promote() error {
 	}
 	r.c.Header(r.opt.Version)
 
-	if !monad.Have("systemctl") {
-		return r.refuse("Missing command: systemctl")
-	}
 	if err := r.findKeyTools(); err != nil {
 		return err
+	}
+	if !monad.Have("systemctl") {
+		return r.refuse("Missing command: systemctl")
 	}
 	for _, f := range []string{r.p.NodeToml, r.p.EnvFile} {
 		if _, err := os.Stat(f); err != nil {

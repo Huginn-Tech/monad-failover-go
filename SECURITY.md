@@ -13,7 +13,9 @@ This page says what it touches and where its limits are.
 - **Manages** the `monad-bft`, `monad-execution` and `monad-rpc` units, no
   others.
 - **Runs** `systemctl`, `journalctl`, `monad-keystore`,
-  `monad-sign-name-record` and `monad-status`, never through a shell.
+  `monad-sign-name-record` and `monad-status`, never through a shell and only
+  from directories no other account can write to. `monad-status` runs as the
+  `monad` user, because it executes that user's `.env`.
 - **Connects** to:
   - `ifconfig.me`, `api.ipify.org` and `icanhazip.com` for the public IP;
     those that answer must agree

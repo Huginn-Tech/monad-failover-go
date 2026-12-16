@@ -96,17 +96,54 @@ func toolFault(found, path string, uid int, top string) string {
 	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
 		return path + " is not a regular file"
 	}
-	for _, p := range []string{path, filepath.Dir(found)} {
-		for ; ; p = filepath.Dir(p) {
-			if fault := accessFault(p, uid, 0o022); fault != "" {
-				return fault
-			}
-			if p == top || p == "/" {
-				break
-			}
+	if fault := chainFault(path, uid, top); fault != "" {
+		return fault
+	}
+	return chainFault(filepath.Dir(found), uid, top)
+}
+
+// chainFault applies accessFault to p and to every directory above it.
+func chainFault(p string, uid int, top string) string {
+	for ; ; p = filepath.Dir(p) {
+		if fault := accessFault(p, uid, 0o022); fault != "" {
+			return fault
+		}
+		if p == top || p == "/" {
+			return ""
 		}
 	}
-	return ""
+}
+
+// systemDirs is where systemctl, journalctl, monad-status and what that
+// script calls are looked for.
+var systemDirs = []string{"/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"}
+
+// confinePath limits this process's PATH to the system directories and the
+// key tools' own, so nothing root runs by name comes from a directory
+// another account can write to.
+func confinePath(p paths.Paths, tools map[string]string) {
+	if p.EUID != 0 || p.Sandbox {
+		return
+	}
+	dirs := systemDirs
+	for _, name := range keyTools {
+		if path := tools[name]; path != "" {
+			dirs = append(dirs, filepath.Dir(path))
+		}
+	}
+	os.Setenv("PATH", strings.Join(trustedDirs(dirs, 0, "/"), ":"))
+}
+
+// trustedDirs is dirs without those that are missing or that an account
+// other than uid can write to.
+func trustedDirs(dirs []string, uid int, top string) []string {
+	var trusted []string
+	for _, d := range dirs {
+		if chainFault(d, uid, top) == "" {
+			trusted = append(trusted, d)
+		}
+	}
+	return trusted
 }
 
 // findKeyTools is the live run's stop for a key tool that is missing or
@@ -121,6 +158,7 @@ func (r *Run) findKeyTools() error {
 		}
 		r.tools.Paths[name] = path
 	}
+	confinePath(r.p, r.tools.Paths)
 	return nil
 }
 

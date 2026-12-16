@@ -48,12 +48,6 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	fails, warns := 0, 0
 
 	c.Step("REQUIRED COMMANDS")
-	if monad.Have("systemctl") {
-		c.OK("systemctl")
-	} else {
-		c.Cross("Missing command: systemctl")
-		fails++
-	}
 	tools := monad.Tools{Paths: map[string]string{}}
 	for _, name := range keyTools {
 		path, f := keyTool(p, name)
@@ -64,6 +58,13 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 		}
 		tools.Paths[name] = path
 		c.OK(name + ": " + path)
+	}
+	confinePath(p, tools.Paths)
+	if monad.Have("systemctl") {
+		c.OK("systemctl")
+	} else {
+		c.Cross("Missing command: systemctl")
+		fails++
 	}
 	if monad.Have("monad-status") {
 		c.OK("monad-status")
