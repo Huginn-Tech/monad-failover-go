@@ -39,8 +39,7 @@ type Dir struct {
 	TomlNew string
 }
 
-// Resolve picks the state directory. The override is accepted only in the
-// test sandbox; paths.FromEnv has already refused it elsewhere.
+// Resolve picks the state directory. The override is for the test sandbox only.
 func Resolve(sandbox bool, override string) Dir {
 	root := DefaultDir
 	if sandbox && override != "" {
