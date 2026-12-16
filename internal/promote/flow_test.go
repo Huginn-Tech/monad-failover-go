@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1845,17 +1846,17 @@ func TestExportIgnoresPredictablePartialSymlink(t *testing.T) {
 	}
 }
 
-func TestDryRunCountsConfigWarnings(t *testing.T) {
+func TestDryRunCountsWarnings(t *testing.T) {
 	h := newHarness(t)
 	h.healthyEnv()
-	code, out := h.dryRun(h.keys)
+	// Without --backup-dir there is one warning; every one shown must count.
+	code, out := h.dryRun("")
 	if code != 0 {
 		t.Fatal(out)
 	}
-	// Fixture flags are false; every displayed warning must contribute.
 	re := regexp.MustCompile(`([0-9]+) warning\(s\)`)
 	matches := re.FindStringSubmatch(out)
-	if len(matches) != 2 || matches[1] == "0" {
+	if len(matches) != 2 || matches[1] == "0" || matches[1] != strconv.Itoa(strings.Count(out, "⚠")) {
 		t.Fatalf("warning not counted: %s", out)
 	}
 }

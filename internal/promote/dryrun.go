@@ -24,20 +24,20 @@ func checkRPC(c *ui.Console) int {
 	exposed, err := rpcports.Exposed()
 	if err != nil {
 		c.Warn("Could not read the kernel socket tables — cannot check RPC exposure.")
-		c.Println("  Verify manually that none of these ports listen publicly: " + portsText())
+		c.Println("  Verify manually that none of these ports listen publicly: " + portList(rpcports.Ports))
 		return 1
 	}
 	if len(exposed) > 0 {
-		parts := make([]string, len(exposed))
-		for i, p := range exposed {
-			parts[i] = fmt.Sprint(p)
-		}
-		c.Warn("RPC ports listening on non-loopback interfaces: " + strings.Join(parts, " "))
+		c.Warn("RPC ports listening on non-loopback interfaces: " + portList(exposed))
 		c.Println("  Unless a firewall already blocks them from outside, bind them to localhost or block them now.")
 		return 1
 	}
-	c.OK("No non-loopback RPC listeners found (checked: " + portsText() + "; firewall not checked)")
+	c.OK("No non-loopback RPC listeners found (checked: " + portList(rpcports.Ports) + "; firewall not checked)")
 	return 0
+}
+
+func portList(ports []int) string {
+	return strings.Trim(fmt.Sprint(ports), "[]")
 }
 
 // DryRun is the read-only preflight. It changes nothing and returns the
@@ -208,28 +208,6 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 		warns += warnBackupAccess(c, dir, p.EUID)
 		c.Println("  Compare the derived public keys in the migration plan.")
 	}
-
-	if _, err := os.Stat(p.NodeToml); err == nil {
-		c.Step("VERIFY CONFIG FLAGS")
-		if missing := nodeconf.MissingConfigFlags(p.NodeToml); len(missing) > 0 {
-			c.Warn("Flags not set: " + strings.Join(missing, " "))
-			warns++
-			c.Println("  The official migration docs require these to be true.")
-		} else {
-			c.OK("enable_publisher, enable_client, expand_to_group all set")
-		}
-	}
-
-	c.Step("PLANNED ACTIONS (live run would do)")
-	c.Println("  1. Back up this server's keys and config to " + p.BackupRoot + "/failover-<timestamp>/")
-	c.Println("  2. Import validator keys to staging files (id-secp.new / id-bls.new)")
-	c.Println("  3. Set node_name, beneficiary and config flags on a staging copy (node.toml.new)")
-	c.Println("  4. Sign the name record with the seq_num you enter (used verbatim)")
-	c.Println("     and patch the staged node.toml.new")
-	c.Println("  5. After confirming the old validator is stopped: stop services,")
-	c.Println("     swap the staged keys and config into place (resumable if")
-	c.Println("     interrupted mid-swap), restart as validator")
-	c.Println("  6. Verify required services are active, then re-export fresh key backups")
 
 	c.Blank()
 	c.Bar()

@@ -15,7 +15,6 @@ import (
 	"github.com/s0urledd/monad-failover-go/internal/paths"
 	"github.com/s0urledd/monad-failover-go/internal/place"
 	"github.com/s0urledd/monad-failover-go/internal/record"
-	"github.com/s0urledd/monad-failover-go/internal/rpcports"
 	"github.com/s0urledd/monad-failover-go/internal/rpcsync"
 	"github.com/s0urledd/monad-failover-go/internal/state"
 	"github.com/s0urledd/monad-failover-go/internal/systemd"
@@ -1067,13 +1066,4 @@ func (r *Run) finish() error {
 	r.c.Println("  https://docs.monad.xyz/node-ops/validator-delegation-program")
 	r.c.Blank()
 	return nil
-}
-
-// portsText renders the checked port list for messages.
-func portsText() string {
-	parts := make([]string, len(rpcports.Ports))
-	for i, p := range rpcports.Ports {
-		parts[i] = fmt.Sprint(p)
-	}
-	return strings.Join(parts, " ")
 }
