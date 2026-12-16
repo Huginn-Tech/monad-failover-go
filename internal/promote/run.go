@@ -817,17 +817,6 @@ func (r *Run) chooseBeneficiary() error {
 	}
 	r.beneficiary = ben
 	r.c.OK("Beneficiary: " + ben + " (" + r.benSource + ")")
-	if nodeconf.ZeroAddressRe.MatchString(ben) {
-		switch r.benSource {
-		case "kept from node.toml":
-			r.c.Warn("The address already in the config is the ZERO address.")
-			r.c.Println("  Keeping it means this validator has no beneficiary set.")
-		case "flag":
-			r.c.Warn("--beneficiary is the ZERO address. This validator will have no beneficiary set.")
-		default:
-			r.c.Warn("You entered the ZERO address. This validator will have no beneficiary set.")
-		}
-	}
 	return nil
 }
 
@@ -945,9 +934,9 @@ func (r *Run) chooseSeq() error {
 	return nil
 }
 
-// noteSnapshot classifies a snapshot note for the plan and warns when it
+// noteSnapshot classifies a snapshot note for the plan, which warns when it
 // says something about the imported keys. A note about the snapshot itself
-// (unreachable, stale, wrong network) says nothing about the keys.
+// (unreachable, stale, wrong network) says nothing about them.
 func (r *Run) noteSnapshot(note string) {
 	r.snapshotNote = noteCharsRe.ReplaceAllString(note, "")
 	if len(r.snapshotNote) > 120 {
@@ -956,13 +945,8 @@ func (r *Run) noteSnapshot(note string) {
 	switch note {
 	case foundation.NoteNotListed:
 		r.snapshotStatus = "not-listed"
-		r.c.Warn("These keys are not in the Foundation snapshot for " + r.network + ".")
-		r.c.Println("  That is expected for a validator outside the active set. If this")
-		r.c.Println("  validator is active, check that the backups belong to it.")
 	case foundation.NoteNoRecord:
 		r.snapshotStatus = "no-record"
-		r.c.Println("  The snapshot lists these keys without a name record, which is")
-		r.c.Println("  usual for a validator outside the active set.")
 	default:
 		r.snapshotStatus = "unavailable"
 	}
@@ -978,14 +962,6 @@ func (r *Run) signRecord() error {
 	}
 	r.ip = r.publicIP()
 	r.c.OK("Public IP: " + r.ip + " (" + r.ipSource + ")")
-	if !netinfo.GlobalIPv4(r.ip) {
-		r.c.Warn(r.ip + " is not a public address (private, loopback or reserved range).")
-		r.c.Println("  Peers on the internet cannot reach the node there.")
-	}
-	if r.opt.PublicIP != "" && r.detectedIP != "" && r.detectedIP != r.ip {
-		r.c.Warn("--public-ip " + r.ip + " differs from the address this host reports: " + r.detectedIP)
-		r.c.Println("  The name record will carry " + r.ip + ". Peers must reach this node there.")
-	}
 
 	layout, err := record.Inspect(r.d.TomlNew)
 	if err != nil {

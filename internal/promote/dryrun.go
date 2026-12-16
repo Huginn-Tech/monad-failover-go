@@ -16,11 +16,9 @@ import (
 	"github.com/s0urledd/monad-failover-go/internal/ui"
 )
 
-// checkRPC reports RPC listeners on non-loopback addresses. The dry run
-// asks this before anything has changed, while the box is still a full
-// node. The live run does not: an exposed port blocks nothing, and a warning
-// at step 1 asks an operator mid-migration to stop and think about
-// firewalls. It is raised at the end instead. Returns the warning count.
+// checkRPC reports RPC listeners on non-loopback addresses and returns the
+// warning count. The live run only reminds of it at the end: an exposed port
+// blocks nothing, and mid-migration is no time to think about firewalls.
 func checkRPC(c *ui.Console) int {
 	c.Step("RPC EXPOSURE CHECK")
 	exposed, err := rpcports.Exposed()
@@ -35,9 +33,7 @@ func checkRPC(c *ui.Console) int {
 			parts[i] = fmt.Sprint(p)
 		}
 		c.Warn("RPC ports listening on non-loopback interfaces: " + strings.Join(parts, " "))
-		c.Println("  Validators should not expose RPC publicly. If a firewall (ufw etc.)")
-		c.Println("  already blocks these ports from outside, you are fine as is.")
-		c.Println("  Otherwise bind them to localhost or block them now.")
+		c.Println("  Unless a firewall already blocks them from outside, bind them to localhost or block them now.")
 		return 1
 	}
 	c.OK("No non-loopback RPC listeners found (checked: " + portsText() + "; firewall not checked)")

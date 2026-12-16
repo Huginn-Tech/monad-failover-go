@@ -130,8 +130,7 @@ func passwordFinding(envFile string) []string {
 	if why := nodeconf.EnvFileProblem(envFile); why != "" {
 		return []string{
 			"Cannot read " + envFile + ": " + why + ".",
-			"The file belongs to the monad account and is read here as root: it has to be a",
-			"regular file, not a symbolic link, of at most 1 MiB.",
+			"It has to be a regular file, not a symbolic link, of at most 1 MiB.",
 		}
 	}
 	why := nodeconf.KeystorePasswordProblem(envFile)
@@ -140,9 +139,8 @@ func passwordFinding(envFile string) []string {
 	}
 	return []string{
 		"KEYSTORE_PASSWORD in " + envFile + " cannot be used: " + why + ".",
-		"The node's services read the same file, and this tool must read the same value",
-		"they do. Keep one KEYSTORE_PASSWORD line, at the start of a line, with nothing",
-		"after the value.",
+		"The node's services read it too, and this tool must read the same value. Keep one",
+		"KEYSTORE_PASSWORD line, at the start of a line, with nothing after the value.",
 	}
 }
 
@@ -164,10 +162,8 @@ func ownKeystoreFinding(t monad.Tools, p paths.Paths) []string {
 		}
 		return []string{
 			"KEYSTORE_PASSWORD as this tool reads it from " + p.EnvFile + " does not open this node's own " + name + ".",
-			"The node's services read the same file, and this tool must read the same value",
-			"they do: the validator keys are stored under it. Check " + p.EnvFile,
-			"for duplicate KEYSTORE_PASSWORD lines, quotes or trailing spaces, and that",
-			"monad-keystore itself works.",
+			"The node's services read it too, and this tool must read the same value. Check for",
+			"duplicate KEYSTORE_PASSWORD lines, quotes or trailing spaces, and that monad-keystore works.",
 		}
 	}
 	return nil
@@ -242,8 +238,7 @@ func warnBackupAccess(c *ui.Console, dir string, euid int) int {
 	for _, fault := range faults {
 		c.Println("    " + fault)
 	}
-	c.Println("  These files are the validator's secret keys, unencrypted. In a directory that")
-	c.Println("  holds nothing else, restrict them to root:")
+	c.Println("  They are the validator's secret keys, unencrypted. Keep them in a directory of their own:")
 	c.Println("      chown root:root " + dir + " " + strings.Join(files, " "))
 	c.Println("      chmod 700 " + dir)
 	c.Println("      chmod 600 " + strings.Join(files, " "))

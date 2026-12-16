@@ -1019,7 +1019,7 @@ func TestFoundationNoRecordIsNotTreatedAsZero(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "no name record published for this key yet", "usual for a validator outside the active set",
+	expect(t, out, "no name record published for this key yet",
 		"seq_num for this migration: 1", "snapshot     MockVal, no name record published (outside the active set)", "VALIDATOR PROMOTION COMPLETE")
 	reject(t, out, "Last published sequence")
 }
@@ -1148,7 +1148,7 @@ func TestExplicitZeroBeneficiaryWarns(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "You entered the ZERO address.", "The beneficiary is the ZERO address: this validator will have no beneficiary set.")
+	expect(t, out, "The beneficiary is the ZERO address: this validator will have no beneficiary set.")
 }
 
 func TestInvalidNodeNameAbortsBeforeServiceChanges(t *testing.T) {
@@ -1226,7 +1226,6 @@ func TestPublicIPOverrideIsSigned(t *testing.T) {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	expect(t, out, "Public IP: 203.0.113.42 (flag)",
-		"--public-ip 203.0.113.42 differs from the address this host reports: 198.51.100.99",
 		"public ip    203.0.113.42 (flag; host reports 198.51.100.99)",
 		"--public-ip differs from the address this host reports. Peers must reach this node at 203.0.113.42.")
 	if !tomlIn(h.read(h.p.NodeToml), "peer_discovery", "self_address", `"203.0.113.42:8000"`) {
@@ -1438,8 +1437,7 @@ func TestKeysNotInSnapshotAreFlaggedInThePlan(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "These keys are not in the Foundation snapshot for testnet.",
-		"snapshot     not listed for testnet (outside the active set?)",
+	expect(t, out, "snapshot     not listed for testnet (outside the active set?)",
 		"The Foundation snapshot does not list these keys. Check that the backups belong to this validator.",
 		"VALIDATOR PROMOTION COMPLETE")
 }
@@ -2031,15 +2029,14 @@ func TestChainIDMustAgreeWithNetworkName(t *testing.T) {
 	}
 }
 
-func TestNonPublicOverrideAddressIsWarnedAtSigningAndInThePlan(t *testing.T) {
+func TestNonPublicOverrideAddressIsWarnedInThePlan(t *testing.T) {
 	h := newHarness(t)
 	h.healthyEnv()
 	code, out := h.run(normalStdin(beneficiary, nodeName, "8"), Options{KeySourceDir: h.keys, PublicIP: "10.0.0.5"})
 	if code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	expect(t, out, "10.0.0.5 is not a public address (private, loopback or reserved range).",
-		"10.0.0.5 is not a public address. Peers on the internet cannot reach the node there.", "VALIDATOR PROMOTION COMPLETE")
+	expect(t, out, "10.0.0.5 is not a public address. Peers on the internet cannot reach the node there.", "VALIDATOR PROMOTION COMPLETE")
 	h3 := newHarness(t)
 	h3.healthyEnv()
 	if _, out := h3.normalRun(); strings.Contains(out, "is not a public address") {

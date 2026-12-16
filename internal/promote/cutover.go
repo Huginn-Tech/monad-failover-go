@@ -443,10 +443,9 @@ func configDirFinding(p paths.Paths) []string {
 	}
 	return []string{
 		headline,
-		"The cutover writes there as root and follows no symbolic link on the way, so the",
-		"path must contain none. If the link is " + p.MonadHome + " or above it, set MONAD_HOME",
-		"to the real path (readlink -f shows it). If it is below, replace the link with the",
-		"real directory.",
+		"The cutover writes there as root, so the path must contain no symbolic link.",
+		"If the link is " + p.MonadHome + " or above it, set MONAD_HOME to the real path.",
+		"If it is below, replace the link with the real directory.",
 	}
 }
 
@@ -1020,19 +1019,17 @@ func (r *Run) finish() error {
 	if r.verifyPending {
 		r.c.Blank()
 		r.c.Warn(ui.Bold + "CUTOVER COMPLETE — VERIFICATION PENDING" + ui.Reset)
-		r.c.Println("  The validator keys and config are in place and the services are")
-		if len(r.pendingWhy) > 0 {
-			r.c.Println("  running.")
-			for _, l := range r.pendingWhy {
-				r.c.Println("  " + l)
+		r.c.Println("  The validator keys and config are in place and the services are running.")
+		why := r.pendingWhy
+		if len(why) == 0 {
+			why = []string{
+				"The node has not reported in-sync yet, which is normal shortly after a migration.",
+				"Re-check sync before closing the migration:  " + ui.Bold + r.opt.Argv0 + " --resume" + ui.Reset,
 			}
-			r.c.Blank()
-			return ErrVerificationPending
 		}
-		r.c.Println("  running. The node has not reported in-sync yet, which is normal for")
-		r.c.Println("  a short while after a migration.")
-		r.c.Blank()
-		r.c.Println("  Re-check sync before closing the migration:  " + ui.Bold + r.opt.Argv0 + " --resume" + ui.Reset)
+		for _, l := range why {
+			r.c.Println("  " + l)
+		}
 		r.c.Blank()
 		return ErrVerificationPending
 	}
@@ -1060,7 +1057,9 @@ func (r *Run) finish() error {
 	r.c.Warn("If you have downstream full nodes, update this validator's")
 	r.c.Println("  name record in their node.toml to maintain connectivity.")
 
-	r.rpcClosingNote()
+	r.c.Blank()
+	r.c.Warn("Block public access to RPC and metrics ports (8080, 8081, 9143, etc.).")
+	r.c.Println("  Allow trusted sources only.")
 
 	r.c.Blank()
 	r.c.Warn("VDP: validators are required to push metrics to Monad Foundation's")
@@ -1068,15 +1067,6 @@ func (r *Run) finish() error {
 	r.c.Println("  https://docs.monad.xyz/node-ops/validator-delegation-program")
 	r.c.Blank()
 	return nil
-}
-
-// rpcClosingNote is raised after the promotion, alongside the other things
-// the operator now has to go and do. By this point the machine is a
-// validator, which is when an exposed RPC port actually matters.
-func (r *Run) rpcClosingNote() {
-	r.c.Blank()
-	r.c.Warn("Block public access to RPC and metrics ports (8080, 8081, 9143, etc.).")
-	r.c.Println("  Allow trusted sources only.")
 }
 
 // portsText renders the checked port list for messages.
