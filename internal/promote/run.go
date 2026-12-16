@@ -571,110 +571,68 @@ func (r *Run) importKeys() error {
 	r.c.Println("  Live keys remain untouched until cutover.")
 	r.c.Blank()
 
-	src := r.opt.KeySourceDir
-	if src == "" {
-		r.c.Println("    1) Key backup files (secp-backup / bls-backup) — " + ui.Green + "recommended" + ui.Reset)
-		r.c.Println("       Works even when the old server is unreachable.")
-		r.c.Println("    2) Paste IKM hex values manually (hidden input)")
-		r.c.Blank()
-		choice, err := r.c.Ask("select (1/2)")
-		if err != nil {
-			return err
-		}
-		switch choice {
-		case "1":
-			// No default: the only directory the tool could offer is the
-			// node's own backup location, which holds the wrong keys.
-			dir, err := r.c.Ask("backup directory")
-			if err != nil {
-				return err
-			}
-			if strings.TrimSpace(dir) == "" {
-				return ui.Die("A backup directory is required.",
-					"Re-run with --backup-dir, or choose option 2 to paste the IKM values.")
-			}
-			src = dir
-		case "2":
-			src = "-"
-		default:
-			return ui.Die("Invalid selection")
-		}
+	src, err := r.keySource()
+	if err != nil {
+		return err
 	}
+	type key struct {
+		label, kind, backup, staged string
+		pub                         *string
+		ikm                         []byte
+	}
+	keys := []*key{
+		{label: "SECP", kind: "secp", backup: filepath.Join(src, "secp-backup"), staged: r.d.SecpNew, pub: &r.secpPub},
+		{label: "BLS", kind: "bls", backup: filepath.Join(src, "bls-backup"), staged: r.d.BlsNew, pub: &r.blsPub},
+	}
+	defer func() {
+		for _, k := range keys {
+			ui.Zero(k.ikm)
+		}
+	}()
 
-	var secpIKM, blsIKM []byte
-	defer func() { ui.Zero(secpIKM); ui.Zero(blsIKM) }()
-	if src != "-" {
-		r.c.Step("READ KEY BACKUP FILES")
-		secpFile := filepath.Join(src, "secp-backup")
-		blsFile := filepath.Join(src, "bls-backup")
-		for _, f := range []string{secpFile, blsFile} {
-			if fi, err := os.Stat(f); err != nil || !fi.Mode().IsRegular() {
-				return ui.Die("Not found: " + f)
-			}
-		}
-		warnBackupAccess(r.c, src, r.p.EUID)
-		var ok bool
-		raw := nodeconf.ExtractIKMFromBackup(secpFile)
-		secpIKM, ok = nodeconf.ValidateIKM(raw)
-		ui.Zero(raw)
-		if !ok {
-			return ui.Die("Could not extract a valid SECP IKM from " + secpFile)
-		}
-		raw = nodeconf.ExtractIKMFromBackup(blsFile)
-		blsIKM, ok = nodeconf.ValidateIKM(raw)
-		ui.Zero(raw)
-		if !ok {
-			return ui.Die("Could not extract a valid BLS IKM from " + blsFile)
-		}
-		r.c.OK("IKM secrets extracted from backup files")
-	} else {
+	// Both secrets are read before either is imported.
+	if src == manualEntry {
 		if err := r.manualEntryAllowed(); err != nil {
 			return err
 		}
 		r.c.Println("  Paste the validator IKM hex values. Input is hidden.")
 		r.c.Blank()
-		raw, err := r.c.AskHidden("SECP IKM_HEX")
+		for _, k := range keys {
+			raw, err := r.c.AskHidden(k.label + " IKM_HEX")
+			if err != nil {
+				return err
+			}
+			if k.ikm = takeIKM(raw); k.ikm == nil {
+				return ui.Die(k.label + " IKM must be 64 hex characters")
+			}
+		}
+	} else {
+		r.c.Step("READ KEY BACKUP FILES")
+		for _, k := range keys {
+			if fi, err := os.Stat(k.backup); err != nil || !fi.Mode().IsRegular() {
+				return ui.Die("Not found: " + k.backup)
+			}
+		}
+		warnBackupAccess(r.c, src, r.p.EUID)
+		for _, k := range keys {
+			if k.ikm = takeIKM(nodeconf.ExtractIKMFromBackup(k.backup)); k.ikm == nil {
+				return ui.Die("Could not extract a valid " + k.label + " IKM from " + k.backup)
+			}
+		}
+		r.c.OK("IKM secrets extracted from backup files")
+	}
+
+	for _, k := range keys {
+		r.c.Step("Importing " + k.label + " key (staging)")
+		err := r.tools.ImportKey(k.ikm, k.staged)
+		ui.Zero(k.ikm)
 		if err != nil {
 			return err
 		}
-		v, ok := nodeconf.ValidateIKM(raw)
-		ui.Zero(raw)
-		if !ok {
-			return ui.Die("SECP IKM must be 64 hex characters")
+		if *k.pub = r.tools.RecoverPubkey(k.staged, k.kind); *k.pub == "" {
+			return ui.Die("Could not recover " + k.label + " public key")
 		}
-		secpIKM = v
-		raw, err = r.c.AskHidden("BLS  IKM_HEX")
-		if err != nil {
-			return err
-		}
-		v, ok = nodeconf.ValidateIKM(raw)
-		ui.Zero(raw)
-		if !ok {
-			return ui.Die("BLS IKM must be 64 hex characters")
-		}
-		blsIKM = v
-	}
-
-	r.c.Step("Importing SECP key (staging)")
-	if err := r.tools.ImportKey(secpIKM, r.d.SecpNew); err != nil {
-		return err
-	}
-	r.c.OK("SECP key imported to id-secp.new")
-	r.c.Step("Importing BLS key (staging)")
-	if err := r.tools.ImportKey(blsIKM, r.d.BlsNew); err != nil {
-		return err
-	}
-	r.c.OK("BLS key imported to id-bls.new")
-	ui.Zero(secpIKM)
-	ui.Zero(blsIKM)
-
-	r.secpPub = r.tools.RecoverPubkey(r.d.SecpNew, "secp")
-	r.blsPub = r.tools.RecoverPubkey(r.d.BlsNew, "bls")
-	if r.secpPub == "" {
-		return ui.Die("Could not recover SECP public key")
-	}
-	if r.blsPub == "" {
-		return ui.Die("Could not recover BLS public key")
+		r.c.OK(k.label + " key imported to " + filepath.Base(k.staged))
 	}
 
 	r.c.Blank()
@@ -692,6 +650,50 @@ func (r *Run) importKeys() error {
 		{"staged_bls_sha", place.FileSHA(r.d.BlsNew)},
 		{"last_step", "4"},
 	}...)
+}
+
+// manualEntry is the --backup-dir value that asks for the IKMs instead.
+const manualEntry = "-"
+
+// keySource is the directory holding the validator's key backups, from the
+// flag or the operator, or manualEntry.
+func (r *Run) keySource() (string, error) {
+	if r.opt.KeySourceDir != "" {
+		return r.opt.KeySourceDir, nil
+	}
+	r.c.Println("    1) Key backup files (secp-backup / bls-backup) — " + ui.Green + "recommended" + ui.Reset)
+	r.c.Println("       Works even when the old server is unreachable.")
+	r.c.Println("    2) Paste IKM hex values manually (hidden input)")
+	r.c.Blank()
+	choice, err := r.c.Ask("select (1/2)")
+	if err != nil {
+		return "", err
+	}
+	switch choice {
+	case "1":
+		// No default: the only directory the tool could offer is the node's
+		// own backup location, which holds the wrong keys.
+		dir, err := r.c.Ask("backup directory")
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(dir) == "" {
+			return "", ui.Die("A backup directory is required.",
+				"Re-run with --backup-dir, or choose option 2 to paste the IKM values.")
+		}
+		return dir, nil
+	case "2":
+		return manualEntry, nil
+	}
+	return "", ui.Die("Invalid selection")
+}
+
+// takeIKM returns the valid IKM in raw as a new buffer, nil when there is
+// none, and zeroes raw.
+func takeIKM(raw []byte) []byte {
+	defer ui.Zero(raw)
+	ikm, _ := nodeconf.ValidateIKM(raw)
+	return ikm
 }
 
 // ── phase 5: beneficiary, node name, sequence, flags (staging copy) ──

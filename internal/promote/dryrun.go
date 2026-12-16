@@ -189,7 +189,7 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 	warns += checkRPC(c)
 
 	c.Step("KEY BACKUP FILES")
-	if dir := keySourceDir; dir == "" || dir == "-" {
+	if dir := keySourceDir; dir == "" || dir == manualEntry {
 		c.Warn("no --backup-dir given; the validator's backup files are not checked")
 		warns++
 	} else {
