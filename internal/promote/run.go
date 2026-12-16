@@ -103,10 +103,9 @@ func New(c *ui.Console, p paths.Paths, d state.Dir, opt Options) *Run {
 	}
 }
 
-// Prepare performs the checks every live run makes before touching state:
-// the root gate, the refusal of old-layout state, the state directory
-// checks, the run lock, the consistency rules, and the fresh-or-resume
-// decision. It returns (false, nil) when the operator chose to stop.
+// Prepare makes the checks that come before any state is touched and
+// settles whether the run is fresh or a resume. proceed is false without an
+// error when the operator chose to stop.
 func (r *Run) Prepare() (proceed bool, lock *state.RunLock, err error) {
 	if r.p.EUID != 0 && !r.p.Sandbox {
 		return false, nil, ui.Die("monad-failover must run as root.")
@@ -117,8 +116,7 @@ func (r *Run) Prepare() (proceed bool, lock *state.RunLock, err error) {
 	if err := r.d.Secure(r.p.EUID, r.p.BackupRoot); err != nil {
 		return false, nil, err
 	}
-	// Exclusive for the whole live run, taken before any state is read or
-	// written, so a second process is refused without touching anything.
+	// Taken before any state is read, so a second process touches nothing.
 	lock, err = r.d.AcquireLock()
 	if err != nil {
 		return false, nil, err
@@ -127,27 +125,22 @@ func (r *Run) Prepare() (proceed bool, lock *state.RunLock, err error) {
 		return false, lock, err
 	}
 
-	if !r.opt.Resume && r.st.Exists() {
-		last := r.st.Get("last_step")
-		if last != "" {
-			// Once a cutover has begun, "start fresh" is no longer safe: it
-			// would re-snapshot a possibly half-swapped identity as this
-			// node's own. The interrupted run must be finished with --resume.
-			if r.begun() {
-				return false, lock, ui.Die("A previous run reached cutover — starting fresh is not safe now.",
-					"Finish the interrupted run instead: "+r.opt.Argv0+" --resume",
-					"(Only if you have manually restored this node and are sure, delete",
-					r.d.File+" to allow a fresh run.)")
-			}
-			r.c.Warn("Previous run stopped at step " + last)
-			r.c.Println("  Run with --resume to continue, or start fresh.")
-			if r.c.ConfirmYN("  Start fresh?") {
-				r.st.Clear()
-			} else {
-				r.c.Println("  Use: " + r.opt.Argv0 + " --resume")
-				return false, lock, nil
-			}
+	if last := r.st.Get("last_step"); last != "" && !r.opt.Resume {
+		// A fresh run would back up a possibly half-swapped identity as this
+		// node's own.
+		if r.begun() {
+			return false, lock, ui.Die("A previous run reached cutover — starting fresh is not safe now.",
+				"Finish the interrupted run instead: "+r.opt.Argv0+" --resume",
+				"(Only if you have manually restored this node and are sure, delete",
+				r.d.File+" to allow a fresh run.)")
 		}
+		r.c.Warn("Previous run stopped at step " + last)
+		r.c.Println("  Run with --resume to continue, or start fresh.")
+		if !r.c.ConfirmYN("  Start fresh?") {
+			r.c.Println("  Use: " + r.opt.Argv0 + " --resume")
+			return false, lock, nil
+		}
+		r.st.Clear()
 	}
 	return true, lock, nil
 }
@@ -161,8 +154,7 @@ func (r *Run) startLog() error {
 	if err != nil {
 		return r.refuse("Could not open the run log in " + r.p.LogDir)
 	}
-	// Secrets never appear in the output (hidden input, no echo), so the log
-	// is safe to keep; it is the operator's record of the migration.
+	// Secrets never appear in the output, so the log is safe to keep.
 	logPath := f.Name()
 	r.c.Tee(f)
 	r.c.Printf("%s(logging this run to %s)%s\n", ui.Dim, logPath, ui.Reset)
@@ -328,9 +320,8 @@ func (r *Run) Promote() error {
 	return r.finish()
 }
 
-// noteIgnoredFlags says which command-line inputs a resume does not use
-// because the step that consumes them already ran. --public-ip is covered
-// by the plan, which names the address the record was signed for.
+// noteIgnoredFlags names the inputs whose step already ran. The plan covers
+// --public-ip.
 func (r *Run) noteIgnoredFlags(last int) {
 	var ignored []string
 	if last >= 4 && r.opt.KeySourceDir != "" {
@@ -404,9 +395,8 @@ func (r *Run) checkSync() error {
 		"monad-status, then re-run.")
 }
 
-// rpcSyncConfig picks the chain and the public RPCs for the node's network.
-// The network comes from the run when phase 2 has read it, else from
-// node.toml directly: the sync check runs before phase 2.
+// rpcSyncConfig picks the chain and the public RPCs for the network, read
+// from node.toml while phase 2 has not settled it.
 func rpcSyncConfig(p paths.Paths, network string) (rpcsync.Config, error) {
 	if network == "" {
 		network = nodeconf.TomlGet(p.NodeToml, "network_name")
@@ -463,10 +453,8 @@ func (r *Run) detectNetwork() error {
 	return nil
 }
 
-// publicIP is the --public-ip override if given, otherwise the address
-// detected over HTTPS, remembered for the rest of the run. With an override
-// the host's own answer is still fetched once, so the plan can show a
-// mismatch; it never replaces the operator's value.
+// publicIP is the operator's address if given, otherwise the detected one.
+// Detection runs once either way, so the plan can show a mismatch.
 func (r *Run) publicIP() string {
 	if r.cachedIP == "" {
 		r.cachedIP, r.ipNote = netinfo.DetectPublicIPv4Note(r.p.IPURLs...)
@@ -484,9 +472,8 @@ func (r *Run) publicIP() string {
 	return r.cachedIP
 }
 
-// ensureIP makes sure the run has a public address: the flag, detection,
-// or, when detection fails, the operator. It is asked in phase 2, so a
-// failure surfaces before any key is imported.
+// ensureIP asks for the address when neither the flag nor detection gives
+// one. Phase 2 calls it so a failure surfaces before any key is imported.
 func (r *Run) ensureIP() error {
 	if r.publicIP() != "" {
 		return nil
@@ -698,17 +685,11 @@ func takeIKM(raw []byte) []byte {
 
 // ── phase 5: beneficiary, node name, sequence, flags (staging copy) ──
 
-// Every input here can come from a flag; whatever is missing is asked for.
-// Nothing is confirmed one value at a time: the plan at cutover shows them
-// all, with where each came from, and takes the one answer.
-
 func (r *Run) configure() error {
 	r.c.Phase(5, PhasesTotal, "CONFIGURE VALIDATOR")
 	r.c.Println("  All changes go to a staging copy (node.toml.new).")
 	r.c.Println("  The live config is untouched until cutover.")
 
-	// Never touch the live node.toml before cutover. An abort at the plan
-	// must leave the full node identity unchanged.
 	if err := place.CopyPreserve(r.p.NodeToml, r.d.TomlNew); err != nil {
 		return r.refuse("Could not copy "+r.p.NodeToml+" to staging", err.Error())
 	}
@@ -752,10 +733,9 @@ func (r *Run) configure() error {
 	}...)
 }
 
-// readUnique returns the root-level value of key in the staged config, or
-// "" when it is absent. An absent value is not an error: the operator can
-// supply one. A key that appears more than once is: the staged edit could
-// not be unique.
+// readUnique returns the root-level value of key in the staged config, ""
+// when it is absent: the operator can supply it. A key that appears more
+// than once is an error, as the staged edit could not be unique.
 func (r *Run) readUnique(key string) (string, error) {
 	cur, err := nodeconf.ReadValue(r.d.TomlNew, key, "")
 	switch {
@@ -795,8 +775,7 @@ func (r *Run) chooseBeneficiary() error {
 		r.benSource = "entered"
 	}
 	if ben == "" {
-		// Blank keeps what is there. Rewards go to this address, so it has
-		// to exist and be an address; the plan shows it as kept.
+		// Rewards go to the kept address, so it has to exist and be one.
 		if cur == "" {
 			return ui.Die("No beneficiary given and none set in the config.",
 				"Re-run and enter the validator's beneficiary address.")
@@ -840,8 +819,7 @@ func (r *Run) chooseNodeName() error {
 		r.nameSource = "entered"
 	}
 	if name == "" {
-		// The existing name is shown, never validated: it is the node's own
-		// and stays as it is. Only what is printed is made printable.
+		// The node's own name is not validated, only made printable.
 		r.nodeName = ui.Printable(cur)
 		r.nameSource = "kept from node.toml"
 		r.c.OK("node_name unchanged: " + orNone(r.nodeName))
@@ -870,9 +848,7 @@ func (r *Run) chooseSeq() error {
 	res, note := foundation.Lookup(body, fetchErr, r.network, r.secpPub, r.blsPub, r.p.FoundationMaxAge, r.now())
 	r.snapshotName = res.Name
 	if note == foundation.NoteBLSMismatch {
-		// Almost always two backups of different validators. There is no
-		// way to continue with it; the plan is dropped so the next run
-		// starts clean instead of resuming into the same refusal.
+		// Dropped, so the next run does not resume into the same refusal.
 		r.discardPlan()
 		return r.blsMismatch()
 	}
@@ -992,20 +968,20 @@ func (r *Run) signRecord() error {
 	if layout.Split {
 		address = r.ip
 	}
-	for _, e := range []struct{ k, v string }{
-		{"self_address", `"` + address + `"`},
-		{"self_auth_port", signed.AuthPort},
-		{"self_record_seq_num", signed.Seq},
-		{"self_name_record_sig", `"` + signed.Sig + `"`},
-	} {
-		if err := nodeconf.SetTomlValue(r.d.TomlNew, e.k, e.v, "peer_discovery"); err != nil {
+	fields := []struct{ key, value, quote string }{
+		{"self_address", address, `"`},
+		{"self_auth_port", signed.AuthPort, ""},
+		{"self_record_seq_num", signed.Seq, ""},
+		{"self_name_record_sig", signed.Sig, `"`},
+	}
+	for _, f := range fields {
+		if err := nodeconf.SetTomlValue(r.d.TomlNew, f.key, f.quote+f.value+f.quote, "peer_discovery"); err != nil {
 			return err
 		}
 	}
-	for _, kv := range [][2]string{{"self_address", address}, {"self_auth_port", signed.AuthPort}, {"self_record_seq_num", signed.Seq}, {"self_name_record_sig", signed.Sig}} {
-		value, err := nodeconf.ReadValue(r.d.TomlNew, kv[0], "peer_discovery")
-		if err != nil || value != kv[1] {
-			return ui.Die("Staged config does not match signer output: " + kv[0])
+	for _, f := range fields {
+		if got, err := nodeconf.ReadValue(r.d.TomlNew, f.key, "peer_discovery"); err != nil || got != f.value {
+			return ui.Die("Staged config does not match signer output: "+f.key, r.freshPlan()...)
 		}
 	}
 	r.c.OK("node.toml patched and verified")

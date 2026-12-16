@@ -22,9 +22,7 @@ type unitCheck struct {
 
 // checkUnitFiles reports what would stop the cutover: a required unit
 // systemd does not know or that is masked, or a unit file under
-// /etc/systemd/system, where `systemctl mask` cannot place its symlink. All
-// are found here, before anything is stopped, rather than at cutover with
-// the old validator already down.
+// /etc/systemd/system, where `systemctl mask` cannot place its symlink.
 func checkUnitFiles() (unitCheck, error) {
 	var c unitCheck
 	for _, u := range systemd.Units {

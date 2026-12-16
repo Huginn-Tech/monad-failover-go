@@ -145,12 +145,9 @@ func passwordFinding(envFile string) []string {
 }
 
 // ownKeystoreFinding opens the node's own keystores with the password as
-// this tool parsed it; nil when both open. This tool takes one line of .env
-// literally, while the services read the file through a shell or systemd,
-// which treat quotes, blanks and repeated lines differently. The validator
-// keys are imported under the parsed value: if it is not the one the node
-// uses, the node cannot open them after the cutover, when the old validator
-// is already stopped. The keys the node runs with today are the proof.
+// this tool parsed it; nil when both open. A shell or systemd treats quotes,
+// blanks and repeated lines of .env differently, and validator keys imported
+// under another value than the node uses would not open after the cutover.
 func ownKeystoreFinding(t monad.Tools, p paths.Paths) []string {
 	for _, k := range []struct{ path, kind string }{{p.SecpKey, "secp"}, {p.BlsKey, "bls"}} {
 		name := filepath.Base(k.path)
@@ -208,11 +205,9 @@ func dryRunPassword(c *ui.Console, p paths.Paths, tools monad.Tools) int {
 
 // ── the operator's key backups ───────────────────────────────────────
 
-// warnBackupAccess warns when the validator's backup files, or the
-// directory holding them, can be reached by an account other than the one
-// running the tool (root, outside the test suite). The files are the secret
-// keys in plaintext and the tool reads them wherever the operator keeps
-// them, so this is a warning and never a stop. Returns the warnings printed.
+// warnBackupAccess warns when the validator's plaintext key backups, or the
+// directory holding them, can be reached by another account. The operator
+// chose the place, so it never stops the run. Returns the warnings printed.
 func warnBackupAccess(c *ui.Console, dir string, euid int) int {
 	var files, faults []string
 	for _, name := range []string{"secp-backup", "bls-backup"} {
@@ -247,10 +242,9 @@ func warnBackupAccess(c *ui.Console, dir string, euid int) int {
 
 // ── manual IKM entry ─────────────────────────────────────────────────
 
-// manualEntryAllowed refuses hidden IKM entry when stdin is not a terminal:
-// there is no echo to turn off, and the prompt would promise an input that
-// nothing hides. The test suite drives its prompts through a pipe and is
-// exempt.
+// manualEntryAllowed refuses IKM entry when stdin is not a terminal, where
+// nothing could hide the input. The test suite drives its prompts through a
+// pipe and is exempt.
 func (r *Run) manualEntryAllowed() error {
 	if r.p.Sandbox || r.c.InputIsTerminal() {
 		return nil

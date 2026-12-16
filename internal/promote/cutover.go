@@ -138,8 +138,7 @@ func (r *Run) showPlan() {
 	}
 }
 
-// discardPlan removes what a rejected plan had prepared: the staged files
-// and the run state. The live node was never touched; the identity backup
+// discardPlan removes what a rejected plan had prepared. The identity backup
 // from phase 3 is kept.
 func (r *Run) discardPlan() {
 	r.removeStaged()
@@ -164,8 +163,7 @@ func (r *Run) confirmPlan(restartOnly bool) error {
 	}
 	r.c.Blank()
 	// `stop` alone does not survive a reboot: the old host would come back
-	// as the same validator. `disable --now` stops the units and keeps them
-	// from starting at boot.
+	// as the same validator.
 	r.c.Warn("The old validator must be stopped and must stay stopped, across a reboot too.")
 	r.c.Println("  An unreachable host is not proof that it is stopped. On the old validator:")
 	r.c.Println("      " + ui.Bold + "systemctl disable --now monad-bft monad-execution" + ui.Reset + "   (and monad-rpc, if it runs there)")
@@ -211,9 +209,8 @@ func (r *Run) cutover() error {
 		return err
 	}
 	if !restartOnly {
-		// Every file must still match the checksum recorded when it was
-		// prepared and confirmed, or already be in place from an earlier
-		// attempt, before any service is touched.
+		// The operator may have sat at the prompt for a while: look once more
+		// at everything that can still refuse, while refusing costs nothing.
 		if err := r.stagedCheck(r.d.SecpNew, r.p.SecpKey, "staged_secp_sha", "the SECP key"); err != nil {
 			return err
 		}
@@ -230,10 +227,6 @@ func (r *Run) cutover() error {
 		if err := r.checkOriginalFiles(); err != nil {
 			return err
 		}
-		// From here on the run mutates the live node: mark it, so a later run
-		// without --resume refuses to start fresh over a half-swapped identity.
-		// The operator may have sat at the prompt for a while: look once more
-		// at everything that can still refuse, while refusing costs nothing.
 		if !r.begun() {
 			if err := r.checkUnits(); err != nil {
 				return err
@@ -251,6 +244,8 @@ func (r *Run) cutover() error {
 				return err
 			}
 		}
+		// From here on the run changes the live node. The mark keeps a later
+		// run from starting fresh over a half-swapped identity.
 		if err := r.st.Set("cutover_started", "1"); err != nil {
 			return err
 		}
@@ -291,9 +286,8 @@ func (r *Run) cutover() error {
 			return err
 		}
 
-		// Stage boundary: the files are in place. Bringing the services back
-		// up is a separately resumable step, so an interruption here cannot
-		// leave the units masked with nothing left to unmask them.
+		// Bringing the services back up is resumable on its own, so an
+		// interruption here cannot leave the units masked for good.
 		if err := r.st.Set("swap_done", "1"); err != nil {
 			return r.begunStop("Could not record the finished swap: "+err.Error(),
 				"The validator files are in place; the services are stopped and masked.")
@@ -439,8 +433,7 @@ func (r *Run) checkConfigDir() error {
 }
 
 // openConfigDir opens the config directory for the swap and the checks
-// before the start. A failure here comes after the stop, so it says what
-// state the node is left in.
+// before the start. The services are down by then.
 func (r *Run) openConfigDir(swapped bool) (*place.Dir, error) {
 	d, err := place.OpenDir(r.p.ConfigDir)
 	if err == nil {
@@ -503,18 +496,15 @@ func premasked(pre string) map[string]bool {
 	return m
 }
 
-// maskServices masks the units before the swap. A reboot between the three
-// file swaps would otherwise let systemd start the units with a half-swapped
-// identity: stopping a unit does not stop it coming back on boot. Masking
-// does, and it survives a reboot (a --runtime mask does not). Units already
-// masked before this run are recorded so they are not unmasked afterwards.
+// maskServices masks the units before the swap, so a reboot between the
+// three files cannot start a half-swapped identity. Stopping alone does not
+// prevent that, and neither does a --runtime mask.
 func (r *Run) maskServices() error {
 	const untouched = "This attempt has stopped no service and placed no file."
 	r.c.Step("MASK MONAD SERVICES")
-	// Record what the operator had already masked BEFORE masking anything.
-	// If the observation were written after the first mask, an interruption
-	// in between would leave a resume reading this run's own masks as the
-	// operator's, and it would then refuse to unmask them.
+	// What the operator had masked is recorded BEFORE masking anything: after
+	// an interruption in between, a resume would take this run's own masks
+	// for the operator's and never unmask them.
 	if r.st.Get("mask_observed") != "1" {
 		var pre []string
 		for _, u := range r.units() {
@@ -713,11 +703,9 @@ func (r *Run) verify() error {
 	return nil
 }
 
-// postVerify is the hard health gate after cutover: `systemctl start`
-// returning success does not mean the services survived their first
-// seconds. Wait, then require consensus and execution to be active. RPC may
-// be deliberately masked by the operator; that choice is preserved without
-// treating a stopped validator as healthy.
+// postVerify requires consensus and execution to be active a few seconds
+// after the start, as `systemctl start` succeeding does not mean they
+// survived. A deliberately masked or stopped RPC is left alone.
 func (r *Run) postVerify() error {
 	r.c.Step("POST-CUTOVER VERIFICATION")
 	r.sleep(r.p.HealthWait)
@@ -747,10 +735,8 @@ func (r *Run) postVerify() error {
 	}
 	r.c.OK("All required services active")
 
-	// Active units and a synced, participating node are two different
-	// results. Give sync a bounded window instead of judging it five seconds
-	// in, and if it still has not caught up, say so rather than declaring
-	// success.
+	// Active units are not yet a synced node. Sync gets a bounded window,
+	// and a node that has not caught up by then is reported as pending.
 	r.verifyPending = false
 	r.syncSkipped = false
 	haveStatus := monad.Have("monad-status")
@@ -896,8 +882,7 @@ func (r *Run) checkUptimeAPI() {
 }
 
 // refreshKeyBackups re-exports official-format key backups from the live
-// validator keys. It returns an error so the caller keeps the resume state;
-// otherwise the printed --resume advice would find nothing to resume.
+// validator keys. On an error the caller keeps the state for a --resume.
 func (r *Run) refreshKeyBackups() error {
 	r.c.Step("REFRESH KEY BACKUPS")
 	if err := place.PrivateDir(r.p.BackupRoot); err != nil {
@@ -1008,9 +993,7 @@ var ErrVerificationPending = errors.New("sync verification pending")
 func (r *Run) finish() error {
 	r.removeStaged()
 
-	// The swap succeeded either way; only sync is unconfirmed. Keep the
-	// resume state so a later run re-checks, and do not print an
-	// unconditional success.
+	// Only sync is unconfirmed: the state is kept so a --resume re-checks.
 	if r.verifyPending {
 		r.c.Blank()
 		r.c.Warn(ui.Bold + "CUTOVER COMPLETE — VERIFICATION PENDING" + ui.Reset)
