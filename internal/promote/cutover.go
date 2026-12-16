@@ -143,9 +143,7 @@ func (r *Run) showPlan() {
 // and the run state. The live node was never touched; the identity backup
 // from phase 3 is kept.
 func (r *Run) discardPlan() {
-	for _, f := range []string{r.d.SecpNew, r.d.BlsNew, r.d.TomlNew} {
-		_ = os.Remove(f)
-	}
+	r.removeStaged()
 	r.st.Clear()
 }
 
@@ -562,9 +560,6 @@ func (r *Run) maskServices() error {
 				"Check: systemctl mask "+unitList(r.units()))
 		}
 	}
-	if err := r.st.Set("services_masked", "1"); err != nil {
-		return err
-	}
 	r.c.OK("Services masked for the swap")
 	return nil
 }
@@ -616,7 +611,7 @@ func (r *Run) unmaskServices() error {
 			"The keys and config are in place but these units cannot start while",
 			"masked. Unmask them, then finish with: "+r.opt.Argv0+" --resume")
 	}
-	return r.st.Set("services_masked", "0")
+	return nil
 }
 
 // verifyLiveIdentity: the swap may have happened in an earlier run, possibly
@@ -1021,9 +1016,7 @@ func (r *Run) refreshPubkeyList() {
 var ErrVerificationPending = errors.New("sync verification pending")
 
 func (r *Run) finish() error {
-	for _, f := range []string{r.d.SecpNew, r.d.BlsNew, r.d.TomlNew} {
-		_ = os.Remove(f)
-	}
+	r.removeStaged()
 
 	// The swap succeeded either way; only sync is unconfirmed. Keep the
 	// resume state so a later run re-checks, and do not print an

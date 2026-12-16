@@ -2502,8 +2502,8 @@ func TestPublishedLayoutResumesAfterSignerFailure(t *testing.T) {
 	if code, out := h.run(interruptAtPlan(beneficiary, nodeName, "8"), h.normalOpts()); code != 1 || !strings.Contains(out, "monad-sign-name-record failed.") {
 		t.Fatalf("setup:\n%s", out)
 	}
-	// the placeholder was made well-formed in its own layout, not the other
-	if staged := h.read(h.d.TomlNew); !strings.Contains(staged, `self_address = "0.0.0.0"`) || strings.Contains(staged, "0.0.0.0:8000") {
+	// nothing is written over the placeholder before there is a record
+	if staged := h.read(h.d.TomlNew); !strings.Contains(staged, `self_address = "<IP>"`) {
 		t.Fatalf("staged address:\n%s", staged)
 	}
 	os.Unsetenv("MOCK_SIGNER_FAIL")

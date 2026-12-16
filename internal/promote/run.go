@@ -130,9 +130,6 @@ func (r *Run) Prepare() (proceed bool, lock *state.RunLock, err error) {
 	if !r.opt.Resume && r.st.Exists() {
 		last := r.st.Get("last_step")
 		if last != "" {
-			if err := r.st.CheckLastStep(last, r.p.BackupRoot); err != nil {
-				return false, lock, err
-			}
 			// Once a cutover has begun, "start fresh" is no longer safe: it
 			// would re-snapshot a possibly half-swapped identity as this
 			// node's own. The interrupted run must be finished with --resume.
@@ -545,12 +542,8 @@ func (r *Run) backupConfig() error {
 	if err != nil {
 		return err
 	}
-	_ = os.Chmod(r.backupDir, 0o700)
 	for _, f := range []string{"node.toml", "id-secp", "id-bls"} {
 		src := filepath.Join(r.p.ConfigDir, f)
-		if fi, err := os.Lstat(src); err != nil || !fi.Mode().IsRegular() {
-			return ui.Die("Cannot back up required identity file: " + src)
-		}
 		if err := place.CopyPreserve(src, filepath.Join(r.backupDir, f)); err != nil {
 			return ui.Die("Could not back up "+src+" to "+r.backupDir, err.Error(), "Nothing has been changed.")
 		}
@@ -570,10 +563,15 @@ func (r *Run) backupConfig() error {
 
 // ── phase 4: validator keys into staging ─────────────────────────────
 
-func (r *Run) importKeys() error {
+// removeStaged drops the prepared keys and config.
+func (r *Run) removeStaged() {
 	for _, f := range []string{r.d.SecpNew, r.d.BlsNew, r.d.TomlNew} {
 		_ = os.Remove(f)
 	}
+}
+
+func (r *Run) importKeys() error {
+	r.removeStaged()
 	r.c.Phase(4, PhasesTotal, "VALIDATOR KEY IMPORT")
 	r.c.Println("  Keys are imported to staging files (id-secp.new / id-bls.new).")
 	r.c.Println("  Live keys remain untouched until cutover.")
@@ -743,7 +741,6 @@ func (r *Run) configure() error {
 			return err
 		}
 	}
-	r.verifyConfigFlags(r.d.TomlNew)
 
 	snapshotSeq := ""
 	if r.foundKnown {
@@ -980,33 +977,15 @@ func (r *Run) noteSnapshot(note string) {
 		r.snapshotStatus = "no-record"
 		r.c.Println("  The snapshot lists these keys without a name record, which is")
 		r.c.Println("  usual for a validator outside the active set.")
-	case foundation.NoteBLSMismatch:
-		r.snapshotStatus = "bls-mismatch"
-		r.c.Warn("The snapshot entry for this SECP key carries a different BLS key.")
-		r.c.Println("  Check that bls-backup belongs to the same validator as secp-backup.")
 	default:
 		r.snapshotStatus = "unavailable"
 	}
-}
-
-func (r *Run) verifyConfigFlags(file string) {
-	r.c.Step("VERIFY CONFIG FLAGS")
-	if missing := nodeconf.MissingConfigFlags(file); len(missing) > 0 {
-		r.c.Warn("Flags not set: " + strings.Join(missing, " "))
-		r.c.Println("  The official migration docs require these to be true.")
-		return
-	}
-	r.c.OK("enable_publisher, enable_client, expand_to_group all set")
 }
 
 // ── phase 6: sign the name record, patch the staged config ───────────
 
 func (r *Run) signRecord() error {
 	r.c.Phase(6, PhasesTotal, "SIGN NAME RECORD")
-	if fi, err := os.Stat(r.d.TomlNew); err != nil || !fi.Mode().IsRegular() {
-		return ui.Die("Staging config (node.toml.new) is missing.",
-			"Start a fresh run so the configure step re-creates it.")
-	}
 	// A resume into this step detects again; a failure asks, as phase 2 does.
 	if err := r.ensureIP(); err != nil {
 		return err
@@ -1024,12 +1003,8 @@ func (r *Run) signRecord() error {
 
 	layout, err := record.Inspect(r.d.TomlNew)
 	if err != nil {
-		return ui.Die(err.Error())
+		return ui.Die("The staged config cannot be used: "+err.Error(), r.freshPlan()...)
 	}
-	if err := nodeconf.SanitizePlaceholders(r.d.TomlNew); err != nil {
-		return err
-	}
-	r.c.OK("Placeholders sanitized")
 
 	r.c.Step("SIGN NAME RECORD (seq " + r.newSeq + ")")
 	out, err := r.tools.SignNameRecord(r.ip, r.newSeq, r.d.SecpNew, layout.LegacyUDP)
