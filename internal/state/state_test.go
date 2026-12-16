@@ -14,7 +14,7 @@ import (
 func newDir(t *testing.T) (Dir, string) {
 	t.Helper()
 	root := t.TempDir()
-	d := Resolve(true, filepath.Join(root, "var", "lib", "monad-failover"))
+	d := Resolve(filepath.Join(root, "var", "lib", "monad-failover"))
 	if err := d.Secure(os.Geteuid(), "/opt/monad/backup"); err != nil {
 		t.Fatal(err)
 	}
@@ -30,18 +30,6 @@ func fatalMsg(t *testing.T, err error, want string) {
 	all := f.Msg + "\n" + strings.Join(f.Lines, "\n")
 	if !strings.Contains(all, want) {
 		t.Fatalf("expected %q in:\n%s", want, all)
-	}
-}
-
-func TestResolveHonoursOverrideOnlyInSandbox(t *testing.T) {
-	if got := Resolve(false, "/tmp/x").Root; got != DefaultDir {
-		t.Errorf("override honoured outside sandbox: %s", got)
-	}
-	if got := Resolve(true, "/tmp/x").Root; got != "/tmp/x" {
-		t.Errorf("override ignored in sandbox: %s", got)
-	}
-	if got := Resolve(true, "").Root; got != DefaultDir {
-		t.Errorf("empty override: %s", got)
 	}
 }
 
@@ -114,6 +102,15 @@ func TestSetAll(t *testing.T) {
 	}
 }
 
+// A state file that is there but cannot be read is not written over.
+func TestSetRefusesAnUnreadableFile(t *testing.T) {
+	d, _ := newDir(t)
+	if err := os.Mkdir(d.File, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fatalMsg(t, d.Store().Set("network", "testnet"), "Could not read "+d.File)
+}
+
 func TestDuplicateKeyIsRefusedNotFirstMatched(t *testing.T) {
 	d, _ := newDir(t)
 	s := d.Store()
@@ -133,7 +130,7 @@ func TestSecureRefusesSymlinkedDirectory(t *testing.T) {
 	os.MkdirAll(target, 0o700)
 	link := filepath.Join(root, "state-link")
 	os.Symlink(target, link)
-	d := Resolve(true, link)
+	d := Resolve(link)
 	fatalMsg(t, d.Secure(os.Geteuid(), "/b"), "is a symlink; refusing to use it.")
 }
 
@@ -142,7 +139,7 @@ func TestSecureRefusesLooseDirectoryWithoutRepairing(t *testing.T) {
 	p := filepath.Join(root, "loose")
 	os.MkdirAll(p, 0o700)
 	os.Chmod(p, 0o755)
-	d := Resolve(true, p)
+	d := Resolve(p)
 	fatalMsg(t, d.Secure(os.Geteuid(), "/b"), "has mode 755, not 700; refusing to use it.")
 	fi, _ := os.Stat(p)
 	if fi.Mode().Perm() != 0o755 {

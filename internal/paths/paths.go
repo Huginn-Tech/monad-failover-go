@@ -25,11 +25,10 @@ type Paths struct {
 	BackupRoot string
 	LogDir     string
 
-	// Sandbox lets the test suite run unprivileged and StateDirOverride move
-	// its state. Only test code sets them: FromEnv never does.
-	Sandbox          bool
-	StateDirOverride string
-	EUID             int
+	// Sandbox lets the test suite run unprivileged. Only test code sets it:
+	// FromEnv never does.
+	Sandbox bool
+	EUID    int
 
 	FoundationBase   string
 	FoundationMaxAge time.Duration

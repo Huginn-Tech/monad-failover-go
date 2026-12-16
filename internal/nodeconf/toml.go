@@ -199,61 +199,6 @@ func TomlGet(file, key string) string {
 	return ""
 }
 
-var (
-	phAddrRe = regexp.MustCompile(`^self_address\s*=\s*"<`)
-	phSeqRe  = regexp.MustCompile(`^self_record_seq_num\s*=\s*[^0-9]`)
-	phSigRe  = regexp.MustCompile(`^self_name_record_sig\s*=\s*"(<|[^0-9a-fA-F])`)
-)
-
-// SanitizePlaceholders replaces install-time placeholders so the signer's
-// output can be patched over well-formed values.
-func SanitizePlaceholders(file string) error {
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return ui.Die("Cannot read " + file)
-	}
-	zeroSig := strings.Repeat("0", 130)
-	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-	changed := false
-	for i, line := range lines {
-		switch {
-		case phAddrRe.MatchString(line):
-			// Keep the layout the placeholder had: "<IP>" belongs to the
-			// split layout (self_tcp_port holds the port), "<IP>:<PORT>" to
-			// the combined one. Mixing them would be refused on a resume.
-			lines[i] = `self_address = "0.0.0.0"`
-			if parts := strings.Split(line, `"`); len(parts) >= 2 && strings.Contains(parts[1], ":") {
-				lines[i] = `self_address = "0.0.0.0:8000"`
-			}
-			changed = true
-		case phSeqRe.MatchString(line):
-			lines[i] = `self_record_seq_num = 0`
-			changed = true
-		case phSigRe.MatchString(line):
-			lines[i] = `self_name_record_sig = "` + zeroSig + `"`
-			changed = true
-		}
-	}
-	if !changed {
-		return nil
-	}
-	return writeAtomic(file, strings.Join(lines, "\n")+"\n")
-}
-
-// MissingConfigFlags lists which of the three migration flags are not set to
-// true at the start of a line, in the order the docs name them.
-func MissingConfigFlags(file string) []string {
-	data, _ := safefile.Read(file)
-	text := string(data)
-	var missing []string
-	for _, k := range []string{"enable_publisher", "enable_client", "expand_to_group"} {
-		if !strings.Contains("\n"+text, "\n"+k+" = true") {
-			missing = append(missing, k)
-		}
-	}
-	return missing
-}
-
 // Beneficiary and node_name shapes.
 var (
 	BeneficiaryRe = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)

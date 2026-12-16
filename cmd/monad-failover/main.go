@@ -153,7 +153,7 @@ func run(args []string) int {
 		return promote.DryRun(c, p, opt.KeySourceDir, Version)
 	}
 
-	d := state.Resolve(p.Sandbox, p.StateDirOverride)
+	d := state.Resolve(state.DefaultDir)
 	r := promote.New(c, p, d, opt)
 	proceed, lock, err := r.Prepare()
 	if lock != nil {

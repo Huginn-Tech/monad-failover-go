@@ -39,12 +39,8 @@ type Dir struct {
 	TomlNew string
 }
 
-// Resolve picks the state directory. The override is for the test sandbox only.
-func Resolve(sandbox bool, override string) Dir {
-	root := DefaultDir
-	if sandbox && override != "" {
-		root = override
-	}
+// Resolve lays the state out under root.
+func Resolve(root string) Dir {
 	d := Dir{Root: root}
 	d.File = filepath.Join(root, "state")
 	d.Staging = filepath.Join(root, "staging")
@@ -201,12 +197,16 @@ func (s Store) Exists() bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
-func (s Store) lines() []string {
+// lines returns the records; a file that is not there yet has none.
+func (s Store) lines() ([]string, error) {
 	b, err := os.ReadFile(s.dir.File)
-	if err != nil {
-		return nil
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
-	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	if err != nil {
+		return nil, err
+	}
+	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n"), nil
 }
 
 // Get returns the value stored under key, "" when absent. A duplicated key
@@ -215,7 +215,8 @@ func (s Store) lines() []string {
 // silently read as its first line.
 func (s Store) Get(key string) string {
 	var vals []string
-	for _, l := range s.lines() {
+	lines, _ := s.lines()
+	for _, l := range lines {
 		if strings.HasPrefix(l, key+"=") {
 			vals = append(vals, strings.TrimPrefix(l, key+"="))
 		}
@@ -229,8 +230,13 @@ func (s Store) Set(key, value string) error { return s.SetAll([2]string{key, val
 // SetAll records the pairs in one atomic write: after a crash the file holds
 // all of them or none. It is written to a temporary name created inside the
 // root-only directory (never a predictable path) and renamed over the old one.
-func (s *Store) SetAll(pairs ...[2]string) error {
-	lines := s.lines()
+func (s Store) SetAll(pairs ...[2]string) error {
+	// Writing over a record that could not be read would lose it.
+	lines, err := s.lines()
+	if err != nil {
+		return ui.Die("Could not read "+s.dir.File+": "+err.Error(),
+			"It was left as it is; see docs/recovery.md.")
+	}
 	for _, p := range pairs {
 		// One of these would be read back as another key or another value.
 		if p[0] == "" || strings.ContainsAny(p[0], "=\n") || strings.Contains(p[1], "\n") {

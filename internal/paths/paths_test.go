@@ -34,7 +34,7 @@ func TestDefaults(t *testing.T) {
 		p.HealthWait.Seconds() != 5 || p.SyncWait.Seconds() != 120 || p.FoundationMaxAge.Seconds() != 86400 {
 		t.Errorf("defaults: %+v", p)
 	}
-	if p.Sandbox || p.StateDirOverride != "" {
+	if p.Sandbox {
 		t.Error("the environment opened the test sandbox")
 	}
 }

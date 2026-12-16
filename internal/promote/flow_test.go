@@ -81,7 +81,7 @@ func newHarness(t *testing.T) *harness {
 		SyncWait:         0,
 		FoundationMaxAge: 86400 * time.Second,
 	}
-	h.d = state.Resolve(true, filepath.Join(root, "var", "lib", "monad-failover"))
+	h.d = state.Resolve(filepath.Join(root, "var", "lib", "monad-failover"))
 	os.MkdirAll(h.p.ConfigDir, 0o755)
 	// the tool creates its backup root itself; a dry run must not
 	h.keys = filepath.Join(root, "validator-backups")
