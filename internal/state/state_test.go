@@ -92,6 +92,28 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 }
 
+// SetAll is one write: a known key keeps its line, a new one is appended, and
+// a pair that does not fit the format leaves the file as it was.
+func TestSetAll(t *testing.T) {
+	d, _ := newDir(t)
+	s := writeState(t, d, "network=testnet\nlast_step=3\nip=203.0.113.7\n")
+	if err := s.SetAll([2]string{"last_step", "4"}, [2]string{"secp_pub", "02ab"}); err != nil {
+		t.Fatal(err)
+	}
+	const want = "network=testnet\nlast_step=4\nip=203.0.113.7\nsecp_pub=02ab\n"
+	if got, _ := os.ReadFile(d.File); string(got) != want {
+		t.Errorf("state file:\n%s", got)
+	}
+	for _, bad := range [][2]string{{"bls_pub", "x\nlast_step=8"}, {"a=b", "1"}, {"a\nb", "1"}, {"", "1"}} {
+		if err := s.SetAll([2]string{"last_step", "5"}, bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+		if got, _ := os.ReadFile(d.File); string(got) != want {
+			t.Errorf("%q changed the state file:\n%s", bad, got)
+		}
+	}
+}
+
 func TestDuplicateKeyIsRefusedNotFirstMatched(t *testing.T) {
 	d, _ := newDir(t)
 	s := d.Store()
@@ -306,5 +328,81 @@ func TestLoadResume(t *testing.T) {
 	}
 	if _, err := os.Stat("/tmp/pwned2"); err == nil {
 		t.Fatal("injected command was executed")
+	}
+}
+
+// A state file exactly as 0.4.6 leaves it with the services started: an
+// upgrade in the middle of a cutover must still be able to finish it.
+func TestStateWrittenBy046IsAccepted(t *testing.T) {
+	const backupRoot = "/var/lib/monad-failover/backup"
+	a, b, c := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	secp, bls, sig := "02"+strings.Repeat("e", 64), strings.Repeat("d", 96), strings.Repeat("ab", 65)
+	d, _ := newDir(t)
+	s := writeState(t, d, strings.Join([]string{
+		"network=testnet",
+		"backup_dir=" + backupRoot + "/failover-20261215-101500-1234567890",
+		"secp_pub=" + secp,
+		"bls_pub=" + bls,
+		"staged_secp_sha=" + a,
+		"staged_bls_sha=" + b,
+		"beneficiary=0xBEEF00000000000000000000000000000000BEEF",
+		"ben_source=entered",
+		"node_name=validator-one",
+		"name_source=kept from node.toml",
+		"new_seq=8",
+		"seq_source=suggested by the snapshot",
+		"snapshot_status=found",
+		"snapshot_name=MockVal",
+		"snapshot_seq=7",
+		"snapshot_note=",
+		"ip=203.0.113.7",
+		"ip_source=flag",
+		"detected_ip=198.51.100.9",
+		"self_address=203.0.113.7:8000",
+		"self_sig=" + sig,
+		"self_seq=8",
+		"self_auth_port=8001",
+		"staged_toml_sha=" + c,
+		"rpc_absent=",
+		"rpc_inactive=1",
+		"cutover_started=1",
+		"premasked_units=monad-rpc",
+		"mask_observed=1",
+		"swap_done=1",
+		"services_masked=0",
+		"last_step=7",
+	}, "\n")+"\n")
+	if err := s.ValidateConsistency(backupRoot); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.LoadResume(backupRoot, netinfo.ValidIPv4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Resume{
+		LastStep: 7, CutoverStarted: true,
+		Network: "testnet", BackupDir: backupRoot + "/failover-20261215-101500-1234567890",
+		SecpPub: secp, BlsPub: bls, StagedSecpSha: a, StagedBlsSha: b, StagedTomlSha: c,
+		Beneficiary: "0xBEEF00000000000000000000000000000000BEEF", BenSource: "entered",
+		NodeName: "validator-one", NameSource: "kept from node.toml",
+		NewSeq: "8", SeqSource: "suggested by the snapshot",
+		SnapshotStatus: "found", SnapshotName: "MockVal", SnapshotSeq: "7",
+		IP: "203.0.113.7", IPSource: "flag", DetectedIP: "198.51.100.9",
+		SelfAddress: "203.0.113.7:8000", SelfSig: sig, SelfSeq: "8", SelfAuthPort: "8001",
+	}
+	if got != want {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+// Once the validator may have run here, restoring the full node would take it
+// down: a refused state file sends the operator to the recovery document.
+func TestRefusalPointsToTheRecoveryDocument(t *testing.T) {
+	d, _ := newDir(t)
+	err := writeState(t, d, "last_step=7\n").ValidateConsistency("/b")
+	fatalMsg(t, err, "docs/recovery.md")
+	var f *ui.Fatal
+	if errors.As(err, &f) && strings.Contains(strings.ToLower(strings.Join(f.Lines, " ")), "restore") {
+		t.Errorf("the refusal tells the operator to restore: %q", f.Lines)
 	}
 }

@@ -46,17 +46,7 @@ func TestExposedFrom(t *testing.T) {
 		{"empty", "", "", nil},
 	}
 	for _, tc := range cases {
-		var r6 *strings.Reader
-		if tc.tcp6 != "" {
-			r6 = strings.NewReader(tc.tcp6)
-		}
-		var got []int
-		var err error
-		if r6 == nil {
-			got, err = exposedFrom(strings.NewReader(tc.tcp4), nil)
-		} else {
-			got, err = exposedFrom(strings.NewReader(tc.tcp4), r6)
-		}
+		got, err := exposedFrom(strings.NewReader(tc.tcp4), strings.NewReader(tc.tcp6))
 		if err != nil || !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: got %v (%v) want %v", tc.name, got, err, tc.want)
 		}
@@ -70,7 +60,7 @@ func TestExposedFromPartialReadIsAnError(t *testing.T) {
 		return io.MultiReader(strings.NewReader(readable), iotest.ErrReader(errors.New("read failed")))
 	}
 	whole := header4 + line4("00000000", "1F90", "0A")
-	if got, err := exposedFrom(broken(header4+line4("0100007F", "1F90", "0A")), nil); err == nil || got != nil {
+	if got, err := exposedFrom(broken(header4+line4("0100007F", "1F90", "0A"))); err == nil || got != nil {
 		t.Errorf("tcp4 cut short: got %v, %v", got, err)
 	}
 	if got, err := exposedFrom(strings.NewReader(whole), broken(header6)); err == nil || got != nil {

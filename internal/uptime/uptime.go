@@ -5,7 +5,7 @@ package uptime
 
 import (
 	"encoding/json"
-	"io"
+	"maps"
 	"regexp"
 	"strings"
 	"time"
@@ -35,61 +35,34 @@ func Fetch(url string) (Report, bool) {
 	if err != nil {
 		return Report{}, false
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return Report{}, false
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
+	body, err := netinfo.ReadBody(resp, 64*1024)
 	if err != nil {
 		return Report{}, false
 	}
 	return Parse(body)
 }
 
-// Parse reads the response body. Fields are looked up at the top level and
-// inside the "uptime" object; null and absent are both "".
+// Parse reads the response body. Fields are looked up inside the "uptime"
+// object and at the top level; null and absent are both "".
 func Parse(body []byte) (Report, bool) {
-	var top map[string]json.RawMessage
-	dec := json.NewDecoder(strings.NewReader(string(body)))
-	dec.UseNumber()
-	if err := dec.Decode(&top); err != nil {
+	var fields, inner map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil || strings.TrimSpace(string(fields["success"])) != "true" {
 		return Report{}, false
 	}
-	if strings.TrimSpace(string(top["success"])) != "true" {
-		return Report{}, false
+	if json.Unmarshal(fields["uptime"], &inner) == nil {
+		maps.Copy(fields, inner)
 	}
-	fields := map[string]json.RawMessage{}
-	for k, v := range top {
-		fields[k] = v
-	}
-	if raw, ok := top["uptime"]; ok {
-		var inner map[string]json.RawMessage
-		if json.Unmarshal(raw, &inner) == nil {
-			for k, v := range inner {
-				fields[k] = v
-			}
-		}
-	}
+	// get is a string or the digits of a number; anything else is "".
 	get := func(k string) string {
-		r, ok := fields[k]
-		if !ok {
+		var text string
+		if json.Unmarshal(fields[k], &text) == nil {
+			return text
+		}
+		var n json.Number
+		if json.Unmarshal(fields[k], &n) != nil {
 			return ""
 		}
-		s := strings.TrimSpace(string(r))
-		if s == "" || s == "null" {
-			return ""
-		}
-		if strings.HasPrefix(s, `"`) {
-			var v string
-			if json.Unmarshal(r, &v) != nil {
-				return ""
-			}
-			return v
-		}
-		if s == "true" || s == "false" || strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[") {
-			return ""
-		}
-		return s
+		return n.String()
 	}
 	// Every field is shown to the operator as it is. Text is made printable
 	// and short; a figure that does not look like one is dropped.

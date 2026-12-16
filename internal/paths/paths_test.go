@@ -11,9 +11,7 @@ import (
 
 func clearEnv(t *testing.T) {
 	t.Helper()
-	for _, k := range []string{"MONAD_HOME", "BACKUP_ROOT", "LOG_DIR", "MF_STATE_DIR", "MF_ALLOW_NONROOT",
-		"FOUNDATION_DATA_BASE", "FOUNDATION_MAX_AGE", "MF_HEALTH_WAIT", "MF_SYNC_WAIT", "MF_IP_URL", "MF_UPTIME_API_BASE",
-		"MF_RPC_LOCAL_URL", "MF_RPC_REFERENCE_URLS"} {
+	for _, k := range []string{"MONAD_HOME", "BACKUP_ROOT", "LOG_DIR", "FOUNDATION_DATA_BASE", "FOUNDATION_MAX_AGE", "MF_HEALTH_WAIT", "MF_SYNC_WAIT"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
 	}
@@ -21,6 +19,10 @@ func clearEnv(t *testing.T) {
 
 func TestDefaults(t *testing.T) {
 	clearEnv(t)
+	// Earlier versions read these for their test suite; now nothing does.
+	for _, k := range []string{"MF_ALLOW_NONROOT", "MF_STATE_DIR", "MF_IP_URL", "MF_UPTIME_API_BASE", "MF_RPC_LOCAL_URL", "MF_RPC_REFERENCE_URLS"} {
+		t.Setenv(k, "/tmp/x")
+	}
 	p, err := FromEnv()
 	if err != nil {
 		t.Fatal(err)
@@ -28,51 +30,12 @@ func TestDefaults(t *testing.T) {
 	if p.MonadHome != "/home/monad" || p.NodeToml != "/home/monad/monad-bft/config/node.toml" ||
 		p.EnvFile != "/home/monad/.env" || p.BackupRoot != "/var/lib/monad-failover/backup" || p.LogDir != "/var/lib/monad-failover/logs" ||
 		p.FoundationBase != DefaultFoundationBase || p.UptimeMainnet != DefaultUptimeMainnet || p.RPCLocal != DefaultRPCLocal ||
-		len(p.RPCRefsTestnet) != 2 || p.RPCRefsTestnet[0] != "https://testnet-rpc.monad.xyz" || p.RPCInterval.Seconds() != 1 ||
+		len(p.IPURLs) != 3 || len(p.RPCRefsTestnet) != 2 || p.RPCRefsTestnet[0] != "https://testnet-rpc.monad.xyz" || p.RPCInterval.Seconds() != 1 ||
 		p.HealthWait.Seconds() != 5 || p.SyncWait.Seconds() != 120 || p.FoundationMaxAge.Seconds() != 86400 {
 		t.Errorf("defaults: %+v", p)
 	}
-	if p.Sandbox {
-		t.Error("sandbox without MF_ALLOW_NONROOT")
-	}
-}
-
-// The test-only overrides could redirect trusted state or the values the run
-// shows and signs, so outside the sandbox they are refused, never ignored.
-func TestTestOnlyOverridesRefusedOutsideSandbox(t *testing.T) {
-	for _, k := range []string{"MF_STATE_DIR", "MF_IP_URL", "MF_UPTIME_API_BASE", "MF_RPC_LOCAL_URL", "MF_RPC_REFERENCE_URLS"} {
-		clearEnv(t)
-		t.Setenv(k, "/tmp/x")
-		_, err := FromEnv()
-		var f *ui.Fatal
-		if !errors.As(err, &f) || !strings.Contains(f.Msg, k+" is only honoured by the unprivileged test suite.") {
-			t.Errorf("%s: got %v", k, err)
-		}
-	}
-}
-
-func TestSandboxHonoursOverrides(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("the sandbox is unprivileged by definition")
-	}
-	clearEnv(t)
-	t.Setenv("MF_ALLOW_NONROOT", "1")
-	t.Setenv("MF_STATE_DIR", "/tmp/state")
-	t.Setenv("MF_IP_URL", "http://127.0.0.1:1/ip")
-	t.Setenv("MF_UPTIME_API_BASE", "http://127.0.0.1:1/uptime")
-	t.Setenv("MF_HEALTH_WAIT", "0")
-	t.Setenv("MF_SYNC_WAIT", "0")
-	t.Setenv("MF_RPC_LOCAL_URL", "http://127.0.0.1:1/rpc")
-	t.Setenv("MF_RPC_REFERENCE_URLS", "http://127.0.0.1:1/a,http://127.0.0.1:1/b")
-	p, err := FromEnv()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !p.Sandbox || p.StateDirOverride != "/tmp/state" || len(p.IPURLs) != 1 || p.IPURLs[0] != "http://127.0.0.1:1/ip" ||
-		p.UptimeMainnet != "http://127.0.0.1:1/uptime" || p.UptimeTestnet != "http://127.0.0.1:1/uptime" ||
-		p.HealthWait != 0 || p.SyncWait != 0 || p.RPCLocal != "http://127.0.0.1:1/rpc" ||
-		len(p.RPCRefsMainnet) != 2 || p.RPCRefsMainnet[1] != "http://127.0.0.1:1/b" || p.RPCRefsTestnet[0] != "http://127.0.0.1:1/a" {
-		t.Errorf("sandbox: %+v", p)
+	if p.Sandbox || p.StateDirOverride != "" {
+		t.Error("the environment opened the test sandbox")
 	}
 }
 
@@ -116,8 +79,7 @@ func TestBadDurationsAreRefused(t *testing.T) {
 	}
 }
 
-// The snapshot location may be moved, but a live run reads it over TLS
-// only. The sandbox serves its own over plain http.
+// The snapshot location may be moved, but it is read over TLS only.
 func TestFoundationBaseMustBeHTTPS(t *testing.T) {
 	for _, v := range []string{"http://mirror.example/validator-data", "mirror.example/validator-data", "file:///tmp/snapshots", "HTTP://mirror.example"} {
 		clearEnv(t)
@@ -127,14 +89,5 @@ func TestFoundationBaseMustBeHTTPS(t *testing.T) {
 		if !errors.As(err, &f) || f.Msg != "FOUNDATION_DATA_BASE must be an https:// URL." {
 			t.Errorf("%s: got %v", v, err)
 		}
-	}
-	if os.Geteuid() == 0 {
-		return // the sandbox is unprivileged by definition
-	}
-	clearEnv(t)
-	t.Setenv("MF_ALLOW_NONROOT", "1")
-	t.Setenv("FOUNDATION_DATA_BASE", "http://127.0.0.1:1")
-	if p, err := FromEnv(); err != nil || p.FoundationBase != "http://127.0.0.1:1" {
-		t.Errorf("sandbox: %q %v", p.FoundationBase, err)
 	}
 }

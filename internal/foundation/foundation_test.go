@@ -2,6 +2,7 @@ package foundation
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -108,19 +109,7 @@ func TestLookupOutputIsSafeToPrint(t *testing.T) {
 	}
 }
 
-func itoa(n int64) string { return formatInt(n) }
-
-func formatInt(n int64) string {
-	if n == 0 {
-		return "0"
-	}
-	var b []byte
-	for n > 0 {
-		b = append([]byte{byte('0' + n%10)}, b...)
-		n /= 10
-	}
-	return string(b)
-}
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
 // The bucket names the document's time published_at_ts and generated_at_ts;
 // it used fetched_at_epoch before. Any of them dates the snapshot, and a

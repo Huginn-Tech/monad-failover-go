@@ -39,8 +39,7 @@ type Dir struct {
 	TomlNew string
 }
 
-// Resolve picks the state directory. The override is accepted only in the
-// test sandbox; paths.FromEnv has already refused it elsewhere.
+// Resolve picks the state directory. The override is for the test sandbox only.
 func Resolve(sandbox bool, override string) Dir {
 	root := DefaultDir
 	if sandbox && override != "" {
@@ -224,41 +223,41 @@ func (s Store) Get(key string) string {
 	return strings.Join(vals, "\n")
 }
 
-// Set records key=value atomically: the file is rewritten to a temporary
-// name created inside the root-only directory (never a predictable path)
-// and renamed over the old one.
-func (s Store) Set(key, value string) error {
-	var out []string
-	for _, l := range s.lines() {
-		if l == "" || strings.HasPrefix(l, key+"=") {
-			continue
+// Set records one key=value pair; see SetAll.
+func (s Store) Set(key, value string) error { return s.SetAll([2]string{key, value}) }
+
+// SetAll records the pairs in one atomic write: after a crash the file holds
+// all of them or none. It is written to a temporary name created inside the
+// root-only directory (never a predictable path) and renamed over the old one.
+func (s *Store) SetAll(pairs ...[2]string) error {
+	lines := s.lines()
+	for _, p := range pairs {
+		// One of these would be read back as another key or another value.
+		if p[0] == "" || strings.ContainsAny(p[0], "=\n") || strings.Contains(p[1], "\n") {
+			return ui.Die(fmt.Sprintf("Refusing to record an unusable value for %q in the state file.", p[0]))
 		}
-		out = append(out, l)
+		lines = put(lines, p[0], p[1])
 	}
-	out = append(out, key+"="+value)
+	failed := ui.Die("Could not write to " + s.dir.Root)
 	tmp, err := os.CreateTemp(s.dir.Root, ".state.*")
 	if err != nil {
-		return ui.Die("Could not write to " + s.dir.Root)
+		return failed
 	}
 	name := tmp.Name()
-	if _, err := tmp.WriteString(strings.Join(out, "\n") + "\n"); err != nil {
-		tmp.Close()
-		os.Remove(name)
-		return ui.Die("Could not write to " + s.dir.Root)
+	_, err = tmp.WriteString(strings.Join(lines, "\n") + "\n")
+	if err == nil {
+		err = tmp.Sync()
 	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		os.Remove(name)
-		return ui.Die("Could not write to " + s.dir.Root)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
 	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(name)
-		return ui.Die("Could not write to " + s.dir.Root)
+	if err == nil {
+		_ = os.Chmod(name, 0o600)
+		err = os.Rename(name, s.dir.File)
 	}
-	_ = os.Chmod(name, 0o600)
-	if err := os.Rename(name, s.dir.File); err != nil {
+	if err != nil {
 		os.Remove(name)
-		return ui.Die("Could not write to " + s.dir.Root)
+		return failed
 	}
 	dir, err := os.Open(s.dir.Root)
 	if err != nil {
@@ -266,6 +265,27 @@ func (s Store) Set(key, value string) error {
 	}
 	defer dir.Close()
 	return dir.Sync()
+}
+
+// put sets key in lines: in place, or at the end when it is new. A repeated
+// key is reduced to one line.
+func put(lines []string, key, value string) []string {
+	var out []string
+	done := false
+	for _, l := range lines {
+		switch {
+		case l == "":
+		case !strings.HasPrefix(l, key+"="):
+			out = append(out, l)
+		case !done:
+			out = append(out, key+"="+value)
+			done = true
+		}
+	}
+	if !done {
+		out = append(out, key+"="+value)
+	}
+	return out
 }
 
 // Clear removes the state file.
@@ -307,24 +327,31 @@ var (
 	snapNoteRe   = regexp.MustCompile(`^[A-Za-z0-9 ,.'_-]{0,120}$`)
 )
 
-// CheckField refuses a value whose shape is wrong. Every field reaches a
-// config file, a signed record, a path or a command line, so the shapes are
-// deliberately narrow.
-func (s Store) CheckField(key, val string, re *regexp.Regexp, backupRoot string) error {
-	if re.MatchString(val) {
-		return nil
-	}
-	return ui.Die("State file is corrupt or was tampered with: '"+key+"' holds an unexpected value.",
-		"Refusing to resume from it.",
-		"Restore this node from "+backupRoot+" if a run was interrupted, remove",
-		s.dir.File+", then start a fresh run.")
+// refuse is the answer to a state file that cannot be trusted. What is safe
+// next depends on whether the validator has already run on this server, which
+// such a file cannot tell: it points to the recovery document and never
+// tells the operator to restore the node or remove the file.
+func (s Store) refuse(msg, backupRoot string) error {
+	return ui.Die(msg,
+		"Refusing to act on it. Keep "+s.dir.File+" and follow docs/recovery.md:",
+		"what is safe now depends on whether the validator has already run on this server.",
+		"Any backup of this node's previous identity is under "+backupRoot+".")
 }
 
-// CheckLastStep validates last_step's shape (a closed 1..8 range, not just
-// digits: an out-of-range value would satisfy every completed-step check and
-// skip the whole migration to a fake completion).
+// check refuses a value whose shape is wrong. Every field reaches a config
+// file, a signed record, a path or a command line, so the shapes are narrow.
+func (s Store) check(key, val string, shape *regexp.Regexp, backupRoot string) error {
+	if shape.MatchString(val) {
+		return nil
+	}
+	return s.refuse("State file is corrupt or was tampered with: '"+key+"' holds an unexpected value.", backupRoot)
+}
+
+// CheckLastStep validates last_step as a closed 1..8 range: an out-of-range
+// value would satisfy every completed-step check and skip the migration to a
+// fake completion.
 func (s Store) CheckLastStep(val, backupRoot string) error {
-	return s.CheckField("last_step", val, stepRe, backupRoot)
+	return s.check("last_step", val, stepRe, backupRoot)
 }
 
 // ValidateConsistency enforces the cross-field rules before both the resume
@@ -334,46 +361,34 @@ func (s Store) ValidateConsistency(backupRoot string) error {
 	if !s.Exists() {
 		return nil
 	}
-	ls := s.Get("last_step")
-	cs := s.Get("cutover_started")
-	s1, s2, s3 := s.Get("staged_secp_sha"), s.Get("staged_bls_sha"), s.Get("staged_toml_sha")
-
 	for _, key := range []string{"cutover_started", "rpc_inactive", "rpc_absent", "backups_exported", "sync_skipped"} {
-		if err := s.CheckField(key, s.Get(key), flagRe, backupRoot); err != nil {
+		if err := s.check(key, s.Get(key), flagRe, backupRoot); err != nil {
 			return err
 		}
 	}
-	for _, kv := range []struct{ k, v string }{{"staged_secp_sha", s1}, {"staged_bls_sha", s2}, {"staged_toml_sha", s3}} {
-		if err := s.CheckField(kv.k, kv.v, optSha64, backupRoot); err != nil {
+	missing := false
+	for _, key := range []string{"staged_secp_sha", "staged_bls_sha", "staged_toml_sha"} {
+		v := s.Get(key)
+		if err := s.check(key, v, optSha64, backupRoot); err != nil {
 			return err
 		}
+		missing = missing || v == ""
 	}
-	if ls != "" {
-		if err := s.CheckField("last_step", ls, stepRe, backupRoot); err != nil {
+	last := s.Get("last_step")
+	if last != "" {
+		if err := s.CheckLastStep(last, backupRoot); err != nil {
 			return err
 		}
 	}
 
-	if cs == "1" {
-		if ls != "6" && ls != "7" && ls != "8" {
-			return ui.Die("State file is inconsistent: cutover is marked started but last_step is '"+ls+"'.",
-				"Refusing to act on it.",
-				"Restore this node from "+backupRoot+", remove "+s.dir.File+", then start fresh.")
-		}
-		if s1 == "" || s2 == "" || s3 == "" {
-			return ui.Die("State file is inconsistent: cutover is marked started but a staged checksum is missing.",
-				"Refusing to act on it.",
-				"Restore this node from "+backupRoot+", remove "+s.dir.File+", then start fresh.")
-		}
-	}
-	if ls != "" {
-		n, _ := strconv.Atoi(ls)
-		if n >= 7 && cs != "1" {
-			return ui.Die("State file is inconsistent: it reached step "+ls+" but cutover is not marked started.",
-				"Refusing to act on it.",
-				"Finish with --resume only if the cutover truly completed; otherwise restore",
-				"from "+backupRoot+", remove "+s.dir.File+", and start fresh.")
-		}
+	started := s.Get("cutover_started") == "1"
+	switch {
+	case started && last != "6" && last != "7" && last != "8":
+		return s.refuse("State file is inconsistent: cutover is marked started but last_step is '"+last+"'.", backupRoot)
+	case started && missing:
+		return s.refuse("State file is inconsistent: cutover is marked started but a staged checksum is missing.", backupRoot)
+	case !started && (last == "7" || last == "8"):
+		return s.refuse("State file is inconsistent: it reached step "+last+" but cutover is not marked started.", backupRoot)
 	}
 	return nil
 }
@@ -413,10 +428,9 @@ type Resume struct {
 // ErrNoPreviousRun is returned by LoadResume when there is nothing to resume.
 var ErrNoPreviousRun = errors.New("no previous run")
 
-// LoadResume reads and validates every field a resume acts on. Shapes are the
-// real format of each field, not a loose charset; presence is step-dependent,
-// because a blank field past the step that writes it means the file was
-// truncated or tampered with.
+// LoadResume reads and validates every field a resume acts on. Presence is
+// step-dependent: a blank field past the step that writes it means the file
+// was truncated or tampered with.
 func (s Store) LoadResume(backupRoot string, validIPv4 func(string) bool) (Resume, error) {
 	var r Resume
 	last := s.Get("last_step")
@@ -428,110 +442,56 @@ func (s Store) LoadResume(backupRoot string, validIPv4 func(string) bool) (Resum
 	}
 	r.LastStep, _ = strconv.Atoi(last)
 
-	r.Network = s.Get("network")
-	r.NewSeq = s.Get("new_seq")
-	r.SecpPub = s.Get("secp_pub")
-	r.BlsPub = s.Get("bls_pub")
-	r.IP = s.Get("ip")
-	r.SelfAddress = s.Get("self_address")
-	r.SelfSig = s.Get("self_sig")
-	r.SelfSeq = s.Get("self_seq")
-	r.SelfAuthPort = s.Get("self_auth_port")
-	r.Beneficiary = s.Get("beneficiary")
-	r.BackupDir = s.Get("backup_dir")
-	cs := s.Get("cutover_started")
-	r.StagedSecpSha = s.Get("staged_secp_sha")
-	r.StagedBlsSha = s.Get("staged_bls_sha")
-	r.StagedTomlSha = s.Get("staged_toml_sha")
-	r.NodeName = s.Get("node_name")
-	r.DetectedIP = s.Get("detected_ip")
-	r.IPSource = s.Get("ip_source")
-	r.BenSource = s.Get("ben_source")
-	r.SeqSource = s.Get("seq_source")
-	r.NameSource = s.Get("name_source")
-	r.SnapshotStatus = s.Get("snapshot_status")
-	r.SnapshotName = s.Get("snapshot_name")
-	r.SnapshotSeq = s.Get("snapshot_seq")
-	r.SnapshotNote = s.Get("snapshot_note")
-
-	checks := []struct {
-		k, v string
-		re   *regexp.Regexp
+	// from is the step that writes the field, 0 for one that may be empty.
+	var started string
+	for _, f := range []struct {
+		key   string
+		dst   *string
+		shape *regexp.Regexp
+		from  int
 	}{
-		{"network", r.Network, networkRe},
-		{"new_seq", r.NewSeq, digitsRe},
-		{"self_seq", r.SelfSeq, digitsRe},
-		{"secp_pub", r.SecpPub, alnumRe},
-		{"bls_pub", r.BlsPub, alnumRe},
-		{"self_sig", r.SelfSig, alnumRe},
-		{"self_address", r.SelfAddress, addrRe},
-		{"self_auth_port", r.SelfAuthPort, portOptRe},
-		{"beneficiary", r.Beneficiary, benRe},
-		{"cutover_started", cs, flagRe},
-		{"staged_secp_sha", r.StagedSecpSha, optSha64},
-		{"staged_bls_sha", r.StagedBlsSha, optSha64},
-		{"staged_toml_sha", r.StagedTomlSha, optSha64},
-		{"ip", r.IP, ipOptRe},
-		{"backup_dir", r.BackupDir, pathRe},
-		{"node_name", r.NodeName, shownRe},
-		{"detected_ip", r.DetectedIP, ipOptRe},
-		{"ip_source", r.IPSource, sourceRe},
-		{"ben_source", r.BenSource, sourceRe},
-		{"seq_source", r.SeqSource, sourceRe},
-		{"name_source", r.NameSource, sourceRe},
-		{"snapshot_status", r.SnapshotStatus, snapStatusRe},
-		{"snapshot_name", r.SnapshotName, shownRe},
-		{"snapshot_seq", r.SnapshotSeq, digitsRe},
-		{"snapshot_note", r.SnapshotNote, snapNoteRe},
-	}
-	for _, c := range checks {
-		if err := s.CheckField(c.k, c.v, c.re, backupRoot); err != nil {
-			return r, err
-		}
-	}
-	r.CutoverStarted = cs == "1"
-	if r.IP != "" && !validIPv4(r.IP) {
-		return r, ui.Die("State file is corrupt or was tampered with: 'ip' is not a valid IPv4 address.",
-			"Refusing to resume from it.",
-			"Remove "+s.dir.File+" and start a fresh run.")
-	}
-	// backup_dir is only ever shown to the operator as the place to restore
-	// from; a tampered value would send them to an attacker-chosen path.
-	if r.BackupDir != "" {
-		if strings.Contains(r.BackupDir, "..") || !strings.HasPrefix(r.BackupDir, backupRoot+"/") {
-			return r, ui.Die("State file is corrupt or was tampered with: 'backup_dir' is not under "+backupRoot+".",
-				"Refusing to resume: recovery messages would point at that path.",
-				"Remove "+s.dir.File+" and start a fresh run.")
-		}
-	}
-
-	require := func(minStep int, name, val string) error {
-		if r.LastStep >= minStep && val == "" {
-			return ui.Die("State file is incomplete: '"+name+"' is empty but the run had reached step "+last+".",
-				"Refusing to resume from a partial state file.",
-				"Restore this node from "+backupRoot+" if a run was interrupted, remove",
-				s.dir.File+", then start a fresh run.")
-		}
-		return nil
-	}
-	for _, rq := range []struct {
-		step int
-		name string
-		val  string
-	}{
-		{2, "network", r.Network},
-		{4, "secp_pub", r.SecpPub},
-		{4, "bls_pub", r.BlsPub},
-		{5, "new_seq", r.NewSeq},
-		{6, "ip", r.IP},
-		{6, "self_address", r.SelfAddress},
-		{6, "self_sig", r.SelfSig},
-		{6, "self_seq", r.SelfSeq},
-		{6, "self_auth_port", r.SelfAuthPort},
+		{"network", &r.Network, networkRe, 2},
+		{"backup_dir", &r.BackupDir, pathRe, 0},
+		{"secp_pub", &r.SecpPub, alnumRe, 4},
+		{"bls_pub", &r.BlsPub, alnumRe, 4},
+		{"staged_secp_sha", &r.StagedSecpSha, optSha64, 0},
+		{"staged_bls_sha", &r.StagedBlsSha, optSha64, 0},
+		{"new_seq", &r.NewSeq, digitsRe, 5},
+		{"beneficiary", &r.Beneficiary, benRe, 0},
+		{"ip", &r.IP, ipOptRe, 6},
+		{"self_address", &r.SelfAddress, addrRe, 6},
+		{"self_sig", &r.SelfSig, alnumRe, 6},
+		{"self_seq", &r.SelfSeq, digitsRe, 6},
+		{"self_auth_port", &r.SelfAuthPort, portOptRe, 6},
+		{"staged_toml_sha", &r.StagedTomlSha, optSha64, 0},
+		{"cutover_started", &started, flagRe, 0},
+		{"node_name", &r.NodeName, shownRe, 0},
+		{"detected_ip", &r.DetectedIP, ipOptRe, 0},
+		{"ip_source", &r.IPSource, sourceRe, 0},
+		{"ben_source", &r.BenSource, sourceRe, 0},
+		{"seq_source", &r.SeqSource, sourceRe, 0},
+		{"name_source", &r.NameSource, sourceRe, 0},
+		{"snapshot_status", &r.SnapshotStatus, snapStatusRe, 0},
+		{"snapshot_name", &r.SnapshotName, shownRe, 0},
+		{"snapshot_seq", &r.SnapshotSeq, digitsRe, 0},
+		{"snapshot_note", &r.SnapshotNote, snapNoteRe, 0},
 	} {
-		if err := require(rq.step, rq.name, rq.val); err != nil {
+		*f.dst = s.Get(f.key)
+		if err := s.check(f.key, *f.dst, f.shape, backupRoot); err != nil {
 			return r, err
 		}
+		if *f.dst == "" && f.from > 0 && r.LastStep >= f.from {
+			return r, s.refuse("State file is incomplete: '"+f.key+"' is empty but the run had reached step "+last+".", backupRoot)
+		}
+	}
+	r.CutoverStarted = started == "1"
+	if r.IP != "" && !validIPv4(r.IP) {
+		return r, s.refuse("State file is corrupt or was tampered with: 'ip' is not a valid IPv4 address.", backupRoot)
+	}
+	// backup_dir is shown as the place to restore from; a tampered value would
+	// send the operator to an attacker-chosen path.
+	if r.BackupDir != "" && (strings.Contains(r.BackupDir, "..") || !strings.HasPrefix(r.BackupDir, backupRoot+"/")) {
+		return r, s.refuse("State file is corrupt or was tampered with: 'backup_dir' is not under "+backupRoot+".", backupRoot)
 	}
 	return r, nil
 }

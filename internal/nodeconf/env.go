@@ -46,13 +46,11 @@ func EnvFileProblem(envFile string) string {
 	return ui.PrintableN(err.Error(), 200)
 }
 
-// readKeystorePassword takes the value of the one KEYSTORE_PASSWORD line. A
-// shell and a systemd EnvironmentFile take the last of several assignments
-// and drop blanks after the value; this code would take the first and keep
-// them. The validator keys are stored under what is read here, so a file
-// that can be read two ways is refused instead of guessed at. The file is
-// the monad account's and is read here as root, so it has to be a small
-// regular file: EnvFileProblem says when it is not.
+// readKeystorePassword takes the value of the one KEYSTORE_PASSWORD line. The
+// node's services read the file through a shell or systemd, which take the last
+// of several assignments and drop blanks after the value. The validator keys
+// are stored under what is read here, so a file that can be read two ways is
+// refused instead of guessed at. EnvFileProblem explains an unreadable file.
 func readKeystorePassword(envFile string) (pw []byte, problem string) {
 	data, err := safefile.Read(envFile)
 	if err != nil {
@@ -65,11 +63,9 @@ func readKeystorePassword(envFile string) (pw []byte, problem string) {
 		if assignsPassword(line) {
 			assignments++
 		}
-		if found || !bytes.HasPrefix(line, passwordKey) {
-			continue
+		if v, ok := bytes.CutPrefix(line, passwordKey); ok {
+			val, found = v, true
 		}
-		found = true
-		val = bytes.TrimPrefix(line, passwordKey)
 	}
 	switch {
 	case assignments > 1:
@@ -82,21 +78,17 @@ func readKeystorePassword(envFile string) (pw []byte, problem string) {
 	// A .env saved with CRLF endings carries a trailing \r that would
 	// defeat the quote strip and end up inside the password.
 	val = bytes.TrimSuffix(val, []byte("\r"))
-	if n := len(val); n > 0 && (val[n-1] == ' ' || val[n-1] == '\t') {
+	n := len(val)
+	if n > 0 && (val[n-1] == ' ' || val[n-1] == '\t') {
 		return nil, "the value ends in a space or tab outside quotes"
 	}
-	switch {
-	case len(val) >= 2 && val[0] == '\'' && val[len(val)-1] == '\'':
-		val = val[1 : len(val)-1]
-	case len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"':
-		val = val[1 : len(val)-1]
+	if n >= 2 && (val[0] == '\'' || val[0] == '"') && val[n-1] == val[0] {
+		val = val[1 : n-1]
 	}
 	if len(val) == 0 {
 		return nil, ""
 	}
-	out := make([]byte, len(val))
-	copy(out, val)
-	return out, ""
+	return bytes.Clone(val), ""
 }
 
 // assignsPassword reports whether a shell or systemd would take the line as

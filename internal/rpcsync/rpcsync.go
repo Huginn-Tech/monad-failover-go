@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -47,47 +46,31 @@ type Result struct {
 	Verdict      Verdict
 	LocalRefused bool   // initial connection to the local RPC was refused
 	Detail       string // one line, for the operator
-	LocalHead    uint64
-	NetHead      uint64
 	Behind       uint64 // blocks the local head trails the network head, 0 when level or ahead
 }
 
 // Config is one check.
 type Config struct {
-	Local      string   // this node's JSON-RPC endpoint
-	References []string // public endpoints of the same network
-	ChainID    uint64   // expected eth_chainId
-	MaxBehind  uint64   // blocks the local head may trail the network head
-	MaxAhead   uint64   // blocks the local head may lead every reference before the comparison is distrusted
-	Interval   time.Duration
-	Timeout    time.Duration // per request
-	Sleep      func(time.Duration)
+	Local      string        // this node's JSON-RPC endpoint
+	References []string      // public endpoints of the same network
+	ChainID    uint64        // expected eth_chainId
+	Interval   time.Duration // between the two head readings
 }
 
-// DefaultMaxBehind is a couple of seconds of blocks: the local head is
-// read after the references, so a node at the tip shows 0 or 1 behind and
-// anything past this is real lag. State sync leaves thousands to catch up.
-const DefaultMaxBehind = 5
+const (
+	// DefaultMaxBehind is a couple of seconds of blocks: the local head is
+	// read after the references, so a node at the tip shows 0 or 1 behind and
+	// anything past this is real lag. State sync leaves thousands to catch up.
+	DefaultMaxBehind = 5
 
-// DefaultMaxAhead: a local head this far past every public RPC means the
-// references are stale, not that the node is ahead of the network.
-const DefaultMaxAhead = 50
+	// DefaultMaxAhead: a local head this far past every public RPC means the
+	// references are stale, not that the node is ahead of the network.
+	DefaultMaxAhead = 50
+)
 
 // Verify runs the check: chain, two readings of every head, comparison.
 func Verify(c Config) Result {
-	if c.Sleep == nil {
-		c.Sleep = time.Sleep
-	}
-	if c.Timeout == 0 {
-		c.Timeout = 10 * time.Second
-	}
-	if c.MaxBehind == 0 {
-		c.MaxBehind = DefaultMaxBehind
-	}
-	if c.MaxAhead == 0 {
-		c.MaxAhead = DefaultMaxAhead
-	}
-	cl := &client{http: netinfo.Client(c.Timeout)}
+	cl := client{netinfo.Client(10 * time.Second)}
 
 	chain, err := cl.chainID(c.Local)
 	if err != nil {
@@ -98,7 +81,7 @@ func Verify(c Config) Result {
 	if chain != c.ChainID {
 		return Result{Verdict: NotInSync, Detail: fmt.Sprintf("local RPC is on chain %d, expected %d", chain, c.ChainID)}
 	}
-	if syncing, err := cl.syncing(c.Local); err == nil && syncing {
+	if cl.syncing(c.Local) {
 		return Result{Verdict: NotInSync, Detail: "local RPC reports eth_syncing in progress"}
 	}
 
@@ -106,19 +89,19 @@ func Verify(c Config) Result {
 	if err != nil {
 		return Result{Verdict: Unverified, Detail: "local RPC did not answer eth_blockNumber (" + errText(err) + ")"}
 	}
-	// A reference is validated once: reachable and on the expected chain.
-	// The second round only reads heads, and the local head last: see the
-	// package comment.
-	usable := cl.usableReferences(c.References, c.ChainID)
-	// Compare each reference to itself. A missing second sample cannot
-	// establish progress, even when another reference has a higher head.
+	// A reference that is down or on another chain is left out. Each is then
+	// compared to itself: without a second reading it cannot show progress,
+	// even when another reference has a higher head.
 	before := make(map[string]uint64)
-	for _, u := range usable {
+	for _, u := range c.References {
+		if id, err := cl.chainID(u); err != nil || id != c.ChainID {
+			continue
+		}
 		if h, err := cl.head(u); err == nil {
 			before[u] = h
 		}
 	}
-	c.Sleep(c.Interval)
+	time.Sleep(c.Interval)
 	var net uint64
 	advanced := false
 	for u, prev := range before {
@@ -127,36 +110,24 @@ func Verify(c Config) Result {
 			advanced = advanced || h > prev
 		}
 	}
+	// The local head last: see the package comment.
 	second, err := cl.head(c.Local)
-	if err != nil {
-		return Result{Verdict: Unverified, Detail: "local RPC stopped answering eth_blockNumber (" + errText(err) + ")"}
-	}
-	if len(before) == 0 {
-		return Result{Verdict: Unverified, LocalHead: second,
-			Detail: "no public RPC of this network could be reached to compare against (" + strings.Join(c.References, ", ") + ")"}
-	}
-	if !advanced {
-		return Result{Verdict: Unverified, LocalHead: second, NetHead: net, Detail: "no public RPC advanced across both readings"}
-	}
-	res := Result{LocalHead: second, NetHead: net}
 	switch {
+	case err != nil:
+		return Result{Verdict: Unverified, Detail: "local RPC stopped answering eth_blockNumber (" + errText(err) + ")"}
+	case len(before) == 0:
+		return Result{Verdict: Unverified, Detail: "no public RPC of this network could be reached to compare against (" + strings.Join(c.References, ", ") + ")"}
+	case !advanced:
+		return Result{Verdict: Unverified, Detail: "no public RPC advanced across both readings"}
 	case second <= first:
-		res.Verdict = NotInSync
-		res.Detail = fmt.Sprintf("local head did not advance between two readings (%d, %d); network head %d", first, second, net)
-	case second+c.MaxBehind < net:
-		res.Verdict = NotInSync
-		res.Detail = fmt.Sprintf("local head %d is %d blocks behind the network head %d", second, net-second, net)
-	case second > net+c.MaxAhead:
-		res.Verdict = Unverified
-		res.Detail = fmt.Sprintf("local head %d is ahead of every public RPC (%d); cannot compare", second, net)
-	default:
-		res.Verdict = InSync
-		if net > second {
-			res.Behind = net - second
-		}
-		res.Detail = fmt.Sprintf("local head %d, network head %d, advancing", second, net)
+		return Result{Verdict: NotInSync, Detail: fmt.Sprintf("local head did not advance between two readings (%d, %d); network head %d", first, second, net)}
+	case second+DefaultMaxBehind < net:
+		return Result{Verdict: NotInSync, Detail: fmt.Sprintf("local head %d is %d blocks behind the network head %d", second, net-second, net)}
+	case second > net+DefaultMaxAhead:
+		return Result{Verdict: Unverified, Detail: fmt.Sprintf("local head %d is ahead of every public RPC (%d); cannot compare", second, net)}
 	}
-	return res
+	return Result{Verdict: InSync, Behind: max(net, second) - second,
+		Detail: fmt.Sprintf("local head %d, network head %d, advancing", second, net)}
 }
 
 // errText is a request error as Detail carries it. The message of a
@@ -167,84 +138,59 @@ func errText(err error) string { return ui.PrintableN(err.Error(), 200) }
 
 type client struct{ http *http.Client }
 
-type rpcResponse struct {
-	Result json.RawMessage `json:"result"`
-	Error  *struct {
-		Message string `json:"message"`
-	} `json:"error"`
-}
-
 // call performs one JSON-RPC request and returns the raw result.
-func (c *client) call(url, method string) (json.RawMessage, error) {
-	body := `{"jsonrpc":"2.0","method":"` + method + `","params":[],"id":1}`
-	resp, err := c.http.Post(url, "application/json", bytes.NewReader([]byte(body)))
+func (c client) call(url, method string) (json.RawMessage, error) {
+	resp, err := c.http.Post(url, "application/json", strings.NewReader(`{"jsonrpc":"2.0","method":"`+method+`","params":[],"id":1}`))
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	data, err := netinfo.ReadBody(resp, 64*1024)
 	if err != nil {
 		return nil, err
 	}
-	var r rpcResponse
-	if err := json.Unmarshal(data, &r); err != nil {
-		return nil, fmt.Errorf("not a JSON-RPC response")
+	var r struct {
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(data, &r) != nil {
+		return nil, errors.New("not a JSON-RPC response")
 	}
 	if r.Error != nil {
-		return nil, fmt.Errorf("RPC error: %s", ui.PrintableN(r.Error.Message, 120))
+		return nil, errors.New("RPC error: " + ui.PrintableN(r.Error.Message, 120))
 	}
 	if len(r.Result) == 0 {
-		return nil, fmt.Errorf("empty result")
+		return nil, errors.New("empty result")
 	}
 	return r.Result, nil
 }
 
-func (c *client) quantity(url, method string) (uint64, error) {
+func (c client) quantity(url, method string) (uint64, error) {
 	raw, err := c.call(url, method)
 	if err != nil {
 		return 0, err
 	}
 	var s string
-	if err := json.Unmarshal(raw, &s); err != nil {
-		return 0, fmt.Errorf("%s: result is not a string", method)
+	if json.Unmarshal(raw, &s) != nil {
+		return 0, errors.New(method + ": result is not a string")
 	}
 	s = strings.TrimPrefix(strings.ToLower(s), "0x")
-	if s == "" || len(s) > 16 {
-		return 0, fmt.Errorf("%s: result is not a quantity", method)
-	}
 	n, err := strconv.ParseUint(s, 16, 64)
-	if err != nil {
-		return 0, fmt.Errorf("%s: result is not a quantity", method)
+	if err != nil || len(s) > 16 {
+		return 0, errors.New(method + ": result is not a quantity")
 	}
 	return n, nil
 }
 
-func (c *client) chainID(url string) (uint64, error) { return c.quantity(url, "eth_chainId") }
-func (c *client) head(url string) (uint64, error)    { return c.quantity(url, "eth_blockNumber") }
+func (c client) chainID(url string) (uint64, error) { return c.quantity(url, "eth_chainId") }
+func (c client) head(url string) (uint64, error)    { return c.quantity(url, "eth_blockNumber") }
 
 // syncing is true only for a sync object; false, an error or a malformed
 // answer proves nothing and is reported as not syncing.
-func (c *client) syncing(url string) (bool, error) {
+func (c client) syncing(url string) bool {
 	raw, err := c.call(url, "eth_syncing")
-	if err != nil {
-		return false, err
-	}
-	return bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")), nil
-}
-
-// usableReferences keeps the references that answer for the expected
-// chain. One that is down or on another chain is left out.
-func (c *client) usableReferences(refs []string, chain uint64) []string {
-	var out []string
-	for _, u := range refs {
-		if id, err := c.chainID(u); err == nil && id == chain {
-			out = append(out, u)
-		}
-	}
-	return out
+	return err == nil && bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{"))
 }
 
 // ChainID is the chain id of a network name, 0 when unknown.

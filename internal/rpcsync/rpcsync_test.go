@@ -5,17 +5,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/s0urledd/monad-failover-go/internal/testutil"
 )
 
 func check(t *testing.T, e *testutil.Endpoints) Result {
 	t.Helper()
-	return Verify(Config{
-		Local: e.RPCLocalURL(), References: e.RPCReferenceURLs(), ChainID: 10143,
-		Interval: 0, Timeout: 2 * time.Second, Sleep: func(time.Duration) {},
-	})
+	return Verify(Config{Local: e.RPCLocalURL(), References: e.RPCReferenceURLs(), ChainID: 10143})
 }
 
 func TestHealthyNodeIsInSync(t *testing.T) {
@@ -193,7 +189,7 @@ func TestRPCErrorMessageIsSafeToPrint(t *testing.T) {
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"` + tc.message + `"}}`))
 		}))
-		res := Verify(Config{Local: s.URL, ChainID: 10143, Timeout: 2 * time.Second, Sleep: func(time.Duration) {}})
+		res := Verify(Config{Local: s.URL, ChainID: 10143})
 		s.Close()
 		if res.Verdict != Unverified || res.LocalRefused || res.Detail != tc.want {
 			t.Errorf("%s: %+v", tc.name, res)

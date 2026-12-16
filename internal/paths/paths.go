@@ -1,9 +1,8 @@
 // Package paths resolves every file, directory and endpoint the tool uses,
-// applying the environment overrides the test suite relies on.
+// applying the operator's environment overrides.
 package paths
 
 import (
-	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -26,13 +25,11 @@ type Paths struct {
 	BackupRoot string
 	LogDir     string
 
-	// Sandbox is true when the process is unprivileged AND MF_ALLOW_NONROOT is
-	// set: the test suite's escape hatch. Only then are test-only overrides
-	// (state directory, endpoint URLs) honoured.
-	Sandbox bool
-	EUID    int
-
-	StateDirOverride string // MF_STATE_DIR, sandbox only
+	// Sandbox lets the test suite run unprivileged and StateDirOverride move
+	// its state. Only test code sets them: FromEnv never does.
+	Sandbox          bool
+	StateDirOverride string
+	EUID             int
 
 	FoundationBase   string
 	FoundationMaxAge time.Duration
@@ -88,67 +85,56 @@ func envSeconds(key string, def time.Duration) (time.Duration, error) {
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 0 {
-		return 0, fmt.Errorf("%s must be a non-negative number of seconds", key)
+		return 0, ui.Die(key + " must be a non-negative number of seconds")
 	}
 	return time.Duration(n) * time.Second, nil
 }
 
 // FromEnv builds the layout for the current process.
 func FromEnv() (Paths, error) {
-	p := Paths{EUID: os.Geteuid()}
-	p.Sandbox = p.EUID != 0 && os.Getenv("MF_ALLOW_NONROOT") != ""
+	home := envOr("MONAD_HOME", "/home/monad")
+	config := home + "/monad-bft/config"
+	p := Paths{
+		MonadHome:  home,
+		ConfigDir:  config,
+		NodeToml:   config + "/node.toml",
+		EnvFile:    home + "/.env",
+		SecpKey:    config + "/id-secp",
+		BlsKey:     config + "/id-bls",
+		PubkeyList: home + "/pubkey-secp-bls",
 
-	p.MonadHome = envOr("MONAD_HOME", "/home/monad")
-	p.ConfigDir = p.MonadHome + "/monad-bft/config"
-	p.NodeToml = p.ConfigDir + "/node.toml"
-	p.EnvFile = p.MonadHome + "/.env"
-	p.SecpKey = p.ConfigDir + "/id-secp"
-	p.BlsKey = p.ConfigDir + "/id-bls"
-	p.PubkeyList = p.MonadHome + "/pubkey-secp-bls"
-	// Everything the tool writes stays under root-only directories of its
-	// own. /opt/monad/backup is the node's own backup location and is never
-	// written to; the validator's backups are read from wherever the
-	// operator says.
-	p.BackupRoot = envOr("BACKUP_ROOT", DefaultBackupRoot)
-	p.LogDir = envOr("LOG_DIR", DefaultLogDir)
+		// Everything the tool writes stays under root-only directories of its
+		// own. /opt/monad/backup is the node's own backup location and is
+		// never written to.
+		BackupRoot: envOr("BACKUP_ROOT", DefaultBackupRoot),
+		LogDir:     envOr("LOG_DIR", DefaultLogDir),
 
-	p.FoundationBase = envOr("FOUNDATION_DATA_BASE", DefaultFoundationBase)
+		EUID: os.Geteuid(),
+
+		FoundationBase: envOr("FOUNDATION_DATA_BASE", DefaultFoundationBase),
+		IPURLs:         netinfo.DefaultIPURLs,
+		UptimeMainnet:  DefaultUptimeMainnet,
+		UptimeTestnet:  DefaultUptimeTestnet,
+
+		RPCLocal:       DefaultRPCLocal,
+		RPCRefsMainnet: DefaultRPCRefsMainnet,
+		RPCRefsTestnet: DefaultRPCRefsTestnet,
+
+		// Blocks are well under a second apart; one second between the two
+		// head readings shows movement without making the operator wait.
+		RPCInterval: time.Second,
+	}
 	var err error
-	if p.FoundationMaxAge, err = envSeconds("FOUNDATION_MAX_AGE", 86400*time.Second); err != nil {
-		return p, ui.Die(err.Error())
+	if p.FoundationMaxAge, err = envSeconds("FOUNDATION_MAX_AGE", 24*time.Hour); err != nil {
+		return p, err
 	}
 	if p.HealthWait, err = envSeconds("MF_HEALTH_WAIT", 5*time.Second); err != nil {
-		return p, ui.Die(err.Error())
+		return p, err
 	}
 	if p.SyncWait, err = envSeconds("MF_SYNC_WAIT", 120*time.Second); err != nil {
-		return p, ui.Die(err.Error())
+		return p, err
 	}
-
-	// Test-only overrides. MF_STATE_DIR could point the trusted state at a
-	// user-writable path, and the endpoint URLs feed values the run shows and
-	// signs, so a live (root) run refuses them rather than silently ignoring
-	// them: a stray variable must never be assumed honoured.
-	testOnly := map[string]string{
-		"MF_STATE_DIR":          os.Getenv("MF_STATE_DIR"),
-		"MF_IP_URL":             os.Getenv("MF_IP_URL"),
-		"MF_UPTIME_API_BASE":    os.Getenv("MF_UPTIME_API_BASE"),
-		"MF_RPC_LOCAL_URL":      os.Getenv("MF_RPC_LOCAL_URL"),
-		"MF_RPC_REFERENCE_URLS": os.Getenv("MF_RPC_REFERENCE_URLS"),
-	}
-	if !p.Sandbox {
-		for k, v := range testOnly {
-			if v != "" {
-				return p, ui.Die(
-					k+" is only honoured by the unprivileged test suite.",
-					"In a live (root) run this value is fixed so it cannot be redirected",
-					"to a location or endpoint an unprivileged user controls.")
-			}
-		}
-	}
-	// The snapshot says which sequence the plan suggests and whether the keys
-	// belong together, so a live run reads it over TLS only. The test suite
-	// serves its own over plain http.
-	if !p.Sandbox && !strings.HasPrefix(p.FoundationBase, "https://") {
+	if !strings.HasPrefix(p.FoundationBase, "https://") {
 		return p, ui.Die(
 			"FOUNDATION_DATA_BASE must be an https:// URL.",
 			"The validator snapshot read from it is shown in the plan and sets the",
@@ -159,26 +145,5 @@ func FromEnv() (Paths, error) {
 			p.Overrides = append(p.Overrides, k+"="+v)
 		}
 	}
-	p.StateDirOverride = testOnly["MF_STATE_DIR"]
-	p.IPURLs = netinfo.DefaultIPURLs
-	if v := testOnly["MF_IP_URL"]; v != "" {
-		p.IPURLs = []string{v}
-	}
-	p.UptimeMainnet, p.UptimeTestnet = DefaultUptimeMainnet, DefaultUptimeTestnet
-	if v := testOnly["MF_UPTIME_API_BASE"]; v != "" {
-		p.UptimeMainnet, p.UptimeTestnet = v, v
-	}
-	p.RPCLocal = DefaultRPCLocal
-	if v := testOnly["MF_RPC_LOCAL_URL"]; v != "" {
-		p.RPCLocal = v
-	}
-	p.RPCRefsMainnet, p.RPCRefsTestnet = DefaultRPCRefsMainnet, DefaultRPCRefsTestnet
-	if v := testOnly["MF_RPC_REFERENCE_URLS"]; v != "" {
-		refs := strings.Split(v, ",")
-		p.RPCRefsMainnet, p.RPCRefsTestnet = refs, refs
-	}
-	// Blocks are well under a second apart; one second between the two
-	// head readings shows movement without making the operator wait.
-	p.RPCInterval = time.Second
 	return p, nil
 }

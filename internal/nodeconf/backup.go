@@ -18,9 +18,7 @@ func ValidateIKM(s []byte) ([]byte, bool) {
 	if !ikmRe.Match(s) {
 		return nil, false
 	}
-	out := make([]byte, len(s))
-	copy(out, s)
-	return out, true
+	return bytes.Clone(s), true
 }
 
 // ExtractIKMFromBackup returns the secret from an official key backup file,
@@ -43,16 +41,10 @@ func IKMFromBackup(data []byte) []byte {
 		if !bytes.Contains(line, []byte("Keystore secret:")) && !bytes.Contains(line, []byte("Keep your IKM secure:")) {
 			continue
 		}
-		// The line is a view into data. The \r of a CRLF file is cut off
-		// that view, not through a copy of the secret nobody would zero.
-		fields := bytes.Fields(bytes.TrimRight(line, "\r"))
-		if len(fields) == 0 {
-			return nil
-		}
-		last := fields[len(fields)-1]
-		out := make([]byte, len(last))
-		copy(out, last)
-		return out
+		// The fields are views into data, without the \r of a CRLF file: the
+		// only copy of the secret made here is the one returned.
+		fields := bytes.Fields(line)
+		return bytes.Clone(fields[len(fields)-1])
 	}
 	return nil
 }
