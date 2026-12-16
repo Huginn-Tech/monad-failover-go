@@ -63,12 +63,12 @@ var keyTools = []string{"monad-keystore", "monad-sign-name-record"}
 // it. Neither PATH nor a symlink is consulted after this. The file is judged
 // as root only: the test suite's stand-ins live in the repository.
 func keyTool(p paths.Paths, name string) (path string, finding []string) {
-	path, err := exec.LookPath(name)
+	found, err := exec.LookPath(name)
 	if err == nil {
-		path, err = filepath.Abs(path)
+		found, err = filepath.Abs(found)
 	}
 	if err == nil {
-		path, err = filepath.EvalSymlinks(path)
+		path, err = filepath.EvalSymlinks(found)
 	}
 	if err != nil {
 		return "", []string{"Missing command: " + name + " (" + err.Error() + ")"}
@@ -76,34 +76,37 @@ func keyTool(p paths.Paths, name string) (path string, finding []string) {
 	if p.EUID != 0 || p.Sandbox {
 		return path, nil
 	}
-	if fault := toolFault(path, 0, "/"); fault != "" {
+	if fault := toolFault(found, path, 0, "/"); fault != "" {
 		return "", []string{
 			name + " could be replaced by an account other than root: " + fault + ".",
-			"It receives the keystore password and the validator's secret keys. The file and",
-			"every directory above it have to be root-owned and not writable by group or",
-			"others (chown root:root, chmod go-w).",
+			"It receives the keystore password and the validator's secret keys. The file, the",
+			"directory of any link to it and every directory above them have to be root-owned",
+			"and not writable by group or others (chown root:root, chmod go-w).",
 		}
 	}
 	return path, nil
 }
 
-// toolFault says what would let an account other than uid replace the file
-// at path, a path without symlinks; "" when nothing does. Whoever can write
-// to a directory above it can move the tree aside and put another in its
-// place, so each one counts up to top, a sticky one such as /tmp too. top is
-// "/" outside the test suite.
-func toolFault(path string, uid int, top string) string {
+// toolFault says what would let an account other than uid choose what runs:
+// replace the file at path, or the link at found that led to it; "" when
+// nothing does. Whoever can write to a directory above either can move the
+// tree aside and put another in its place, so each one counts up to top, a
+// sticky one such as /tmp too. top is "/" outside the test suite.
+func toolFault(found, path string, uid int, top string) string {
 	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
 		return path + " is not a regular file"
 	}
-	for p := path; ; p = filepath.Dir(p) {
-		if fault := accessFault(p, uid, 0o022); fault != "" {
-			return fault
-		}
-		if p == top || p == "/" {
-			return ""
+	for _, p := range []string{path, filepath.Dir(found)} {
+		for ; ; p = filepath.Dir(p) {
+			if fault := accessFault(p, uid, 0o022); fault != "" {
+				return fault
+			}
+			if p == top || p == "/" {
+				break
+			}
 		}
 	}
+	return ""
 }
 
 // findKeyTools is the live run's stop for a key tool that is missing or

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Less code, the same procedure.
+
+- `monad-keystore` and `monad-sign-name-record` are found once, checked up to
+  `/` with any link that led to them, and then run by that absolute path.
+  Other `PATH` entries are no longer judged.
+- Values that belong together are saved in one write. A state file that
+  cannot be read stops the run and is not written over.
+- Stops during the switch no longer say that nothing was changed or that a
+  fresh run is possible.
+- The test-only `MF_*` variables are gone; setting one has no effect.
+
 ## 0.4.6 — 2026-12-15
 
 One correction to 0.4.5.
