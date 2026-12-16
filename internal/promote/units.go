@@ -16,7 +16,7 @@ const rpcUnit = "monad-rpc"
 // unitCheck is what the units look like before a cutover.
 type unitCheck struct {
 	problems  []string // each line names the unit and what to do
-	unmovable bool     // a unit file under /etc/systemd/system: unitAdvice applies
+	unmovable bool     // a unit file under /etc/systemd/system
 	rpcAbsent bool     // monad-rpc is not installed
 }
 
@@ -59,13 +59,16 @@ func checkUnitFiles() (unitCheck, error) {
 	return c, nil
 }
 
-// lines is the problems followed by the advice that applies to them.
-func (c unitCheck) lines() []string {
-	out := append([]string{}, c.problems...)
-	if c.unmovable {
-		out = append(out, unitAdvice...)
+// advice is what to do about the problems, beyond what each line says.
+func (c unitCheck) advice() []string {
+	if !c.unmovable {
+		return nil
 	}
-	return append(out, "Nothing has been changed.")
+	return []string{
+		"The cutover masks the units so a reboot mid-swap cannot start a half-swapped node.",
+		"Move a unit file in /etc/systemd/system to /usr/local/lib/systemd/system/,",
+		"run systemctl daemon-reload, and re-run.",
+	}
 }
 
 // found is the one-line result when nothing is wrong.
@@ -76,21 +79,14 @@ func (c unitCheck) found() string {
 	return "monad-bft, monad-execution, monad-rpc found; unit files can be masked"
 }
 
-// unitAdvice is what to do about a unit file the cutover cannot mask.
-var unitAdvice = []string{
-	"The cutover masks the units so a reboot mid-swap cannot start a half-swapped node.",
-	"Move a unit file in /etc/systemd/system to /usr/local/lib/systemd/system/,",
-	"run systemctl daemon-reload, and re-run.",
-}
-
 func (r *Run) checkUnits() error {
 	r.c.Step("SYSTEMD UNITS")
 	c, err := checkUnitFiles()
 	if err != nil {
-		return ui.Die("Cannot query the monad units: "+err.Error(), "Nothing has been changed.")
+		return r.refuse("Cannot query the monad units: " + err.Error())
 	}
 	if len(c.problems) > 0 {
-		return ui.Die("The monad units are not ready; refusing to prepare a cutover.", c.lines()...)
+		return r.refuse("The monad units are not ready; refusing to prepare a cutover.", append(c.problems, c.advice()...)...)
 	}
 	r.c.OK(c.found())
 	return nil
@@ -118,7 +114,7 @@ func (r *Run) units() []string {
 func (r *Run) observeRPC() error {
 	path, err := systemd.UnitFile(rpcUnit)
 	if err != nil {
-		return ui.Die("Cannot query "+rpcUnit+": "+err.Error(), "Nothing has been changed.")
+		return r.refuse("Cannot query " + rpcUnit + ": " + err.Error())
 	}
 	absent, inactive := "", ""
 	if path == "" {
@@ -126,7 +122,7 @@ func (r *Run) observeRPC() error {
 	} else {
 		state, err := systemd.ActiveState(rpcUnit)
 		if err != nil {
-			return ui.Die("Cannot query "+rpcUnit+": "+err.Error(), "Nothing has been changed.")
+			return r.refuse("Cannot query " + rpcUnit + ": " + err.Error())
 		}
 		switch state {
 		case "active":

@@ -123,7 +123,7 @@ func (r *Run) showPlan() {
 	}
 	// Only while this node still runs under its own key: after the stop the
 	// uptime says nothing about what peers remember.
-	if r.st.Get("cutover_started") != "1" {
+	if !r.begun() {
 		if lines := freshStartLines(); lines != nil {
 			r.c.Warn(lines[0])
 			for _, l := range lines[1:] {
@@ -152,7 +152,7 @@ func (r *Run) discardPlan() {
 func (r *Run) confirmPlan(restartOnly bool) error {
 	r.showPlan()
 	r.c.Blank()
-	started := r.st.Get("cutover_started") == "1"
+	started := r.begun()
 	switch {
 	case restartOnly:
 		r.c.Println("  The validator keys and config are already in place on this host.")
@@ -203,7 +203,7 @@ func (r *Run) confirmPlan(restartOnly bool) error {
 
 func (r *Run) cutover() error {
 	r.c.Phase(7, PhasesTotal, "CUTOVER")
-	if r.snapshotStatus == "bls-mismatch" && r.st.Get("cutover_started") != "1" {
+	if r.snapshotStatus == "bls-mismatch" && !r.begun() {
 		r.discardPlan()
 		return r.blsMismatch()
 	}
@@ -238,7 +238,7 @@ func (r *Run) cutover() error {
 		// without --resume refuses to start fresh over a half-swapped identity.
 		// The operator may have sat at the prompt for a while: look once more
 		// at everything that can still refuse, while refusing costs nothing.
-		if r.st.Get("cutover_started") != "1" {
+		if !r.begun() {
 			if err := r.checkUnits(); err != nil {
 				return err
 			}
@@ -375,7 +375,7 @@ func (r *Run) cutover() error {
 // files may already be replaced, and the refusal has to say so.
 func (r *Run) stagedCheck(staged, live, key, label string) error {
 	err := place.VerifyStagedOrPlaced(staged, live, r.st.Get(key), label)
-	if err == nil || r.st.Get("cutover_started") != "1" {
+	if err == nil || !r.begun() {
 		return err
 	}
 	// Gone from staging, so the file in place decides, and that one is read
@@ -452,11 +452,10 @@ func configDirFinding(p paths.Paths) []string {
 
 // checkConfigDir refuses such a path while nothing has changed.
 func (r *Run) checkConfigDir() error {
-	f := configDirFinding(r.p)
-	if f == nil {
-		return nil
+	if f := configDirFinding(r.p); f != nil {
+		return r.refuse(f[0], f[1:]...)
 	}
-	return ui.Die(f[0], append(f[1:], "Nothing has been changed. Fix the path, then run "+r.opt.Argv0+" again.")...)
+	return nil
 }
 
 // openConfigDir opens the config directory for the swap and the checks

@@ -2261,7 +2261,7 @@ func TestWritableAncestorIsFoundByTheDryRun(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("live exit %d:\n%s", code, out)
 	}
-	expect(t, out, "Cannot use log directory", optMonad+" is writable by other users (mode 775)", "Or point LOG_DIR at a root-only directory. Nothing has been changed.")
+	expect(t, out, "Cannot use log directory", optMonad+" is writable by other users (mode 775)", "Or point LOG_DIR at a root-only directory.", "Nothing has been changed.")
 	h.assertServicesUntouched()
 	if h.stateExists() {
 		t.Error("state written")

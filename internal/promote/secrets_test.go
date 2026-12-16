@@ -64,7 +64,7 @@ func TestPasswordThatDoesNotOpenTheLiveKeysStopsBeforeStaging(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("live exit %d:\n%s", code, out)
 	}
-	expect(t, out, want, "this tool must read the same value", "Nothing on this node has been changed.")
+	expect(t, out, want, "this tool must read the same value", "Nothing has been changed.")
 	reject(t, out, "[1/8] PREFLIGHT", "BACKUP CURRENT CONFIG", "VALIDATOR KEY IMPORT")
 	h.assertServicesUntouched()
 	if h.liveSHAs() != before {

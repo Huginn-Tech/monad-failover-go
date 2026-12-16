@@ -133,7 +133,7 @@ func (r *Run) Prepare() (proceed bool, lock *state.RunLock, err error) {
 			// Once a cutover has begun, "start fresh" is no longer safe: it
 			// would re-snapshot a possibly half-swapped identity as this
 			// node's own. The interrupted run must be finished with --resume.
-			if r.st.Get("cutover_started") == "1" {
+			if r.begun() {
 				return false, lock, ui.Die("A previous run reached cutover — starting fresh is not safe now.",
 					"Finish the interrupted run instead: "+r.opt.Argv0+" --resume",
 					"(Only if you have manually restored this node and are sure, delete",
@@ -154,12 +154,12 @@ func (r *Run) Prepare() (proceed bool, lock *state.RunLock, err error) {
 
 func (r *Run) startLog() error {
 	if err := place.PrivateDir(r.p.LogDir); err != nil {
-		return ui.Die("Cannot use log directory "+r.p.LogDir+".", err.Error(),
-			"Or point LOG_DIR at a root-only directory. Nothing has been changed.")
+		return r.refuse("Cannot use log directory "+r.p.LogDir+".", err.Error(),
+			"Or point LOG_DIR at a root-only directory.")
 	}
 	f, err := os.CreateTemp(r.p.LogDir, "failover-"+r.now().Format("20060102-150405")+"-*.log")
 	if err != nil {
-		return ui.Die("Could not open the run log in " + r.p.LogDir)
+		return r.refuse("Could not open the run log in " + r.p.LogDir)
 	}
 	// Secrets never appear in the output (hidden input, no echo), so the log
 	// is safe to keep; it is the operator's record of the migration.
@@ -180,31 +180,31 @@ func (r *Run) Promote() error {
 	r.c.Header(r.opt.Version)
 
 	if !monad.Have("systemctl") {
-		return ui.Die("Missing command: systemctl")
+		return r.refuse("Missing command: systemctl")
 	}
 	if err := r.findKeyTools(); err != nil {
 		return err
 	}
-	if _, err := os.Stat(r.p.NodeToml); err != nil {
-		return ui.Die("node.toml not found: " + r.p.NodeToml)
-	}
-	if _, err := os.Stat(r.p.EnvFile); err != nil {
-		return ui.Die(".env not found: " + r.p.EnvFile)
+	for _, f := range []string{r.p.NodeToml, r.p.EnvFile} {
+		if _, err := os.Stat(f); err != nil {
+			return r.refuse("Not found: " + f)
+		}
 	}
 	// The cutover reaches the config directory without following a symlink.
 	// A layout it could not open is refused here, before any work, and not
 	// with the services already stopped.
-	if r.st.Get("cutover_started") != "1" {
+	if !r.begun() {
 		if err := r.checkConfigDir(); err != nil {
 			return err
 		}
 	}
 	if _, _, err := r.placementOwner(); err != nil {
-		return ui.Die("Cannot resolve the monad service account; refusing to prepare a cutover.")
+		return r.refuse("Cannot resolve the monad service account: " + err.Error())
 	}
 	pw := nodeconf.LoadKeystorePassword(r.p.EnvFile)
 	if len(pw) == 0 {
-		return r.noPassword()
+		f := passwordFinding(r.p.EnvFile)
+		return r.refuse(f[0], f[1:]...)
 	}
 	defer ui.Zero(pw)
 	r.tools.Password, r.tools.EnvFile = pw, r.p.EnvFile
@@ -245,7 +245,7 @@ func (r *Run) Promote() error {
 			return err
 		}
 	}
-	if r.st.Get("cutover_started") == "1" {
+	if r.begun() {
 		r.syncSkipped = r.st.Get("sync_skipped") == "1"
 	} else {
 		// Before cutover, recheck a resumed plan against current sync sources.
@@ -255,7 +255,7 @@ func (r *Run) Promote() error {
 			}
 		}
 		if _, err := record.Inspect(r.p.NodeToml); err != nil {
-			return ui.Die(err.Error(), "Nothing has been changed.")
+			return r.refuse(err.Error())
 		}
 	}
 	if r.todo(1) {
@@ -291,7 +291,7 @@ func (r *Run) Promote() error {
 		}
 	}
 
-	if r.opt.Resume && !r.todo(3) && r.st.Get("cutover_started") != "1" {
+	if r.opt.Resume && !r.todo(3) && !r.begun() {
 		if err := r.checkOriginalFiles(); err != nil {
 			return err
 		}
@@ -528,8 +528,8 @@ func (r *Run) locationGuard() error {
 // encryption.
 func (r *Run) backupConfig() error {
 	if err := place.PrivateDir(r.p.BackupRoot); err != nil {
-		return ui.Die("Cannot use backup directory "+r.p.BackupRoot+".", err.Error(),
-			"Or point BACKUP_ROOT at a root-only directory. Nothing has been changed.")
+		return r.refuse("Cannot use backup directory "+r.p.BackupRoot+".", err.Error(),
+			"Or point BACKUP_ROOT at a root-only directory.")
 	}
 	var err error
 	r.backupDir, err = os.MkdirTemp(r.p.BackupRoot, "failover-"+r.now().Format("20060102-150405")+"-")
@@ -539,7 +539,7 @@ func (r *Run) backupConfig() error {
 	for _, f := range []string{"node.toml", "id-secp", "id-bls"} {
 		src := filepath.Join(r.p.ConfigDir, f)
 		if err := place.CopyPreserve(src, filepath.Join(r.backupDir, f)); err != nil {
-			return ui.Die("Could not back up "+src+" to "+r.backupDir, err.Error(), "Nothing has been changed.")
+			return r.refuse("Could not back up "+src+" to "+r.backupDir, err.Error())
 		}
 	}
 	// The node does not read the listing. A symlink or anything else that is
@@ -548,7 +548,7 @@ func (r *Run) backupConfig() error {
 		if !fi.Mode().IsRegular() {
 			r.c.Warn(r.p.PubkeyList + " is not a regular file; it is not part of the backup.")
 		} else if err := place.CopyPreserve(r.p.PubkeyList, filepath.Join(r.backupDir, filepath.Base(r.p.PubkeyList))); err != nil {
-			return ui.Die("Could not back up "+r.p.PubkeyList+" to "+r.backupDir, err.Error(), "Nothing has been changed.")
+			return r.refuse("Could not back up "+r.p.PubkeyList+" to "+r.backupDir, err.Error())
 		}
 	}
 	r.c.OK("Config backed up to " + r.backupDir)
@@ -710,7 +710,7 @@ func (r *Run) configure() error {
 	// Never touch the live node.toml before cutover. An abort at the plan
 	// must leave the full node identity unchanged.
 	if err := place.CopyPreserve(r.p.NodeToml, r.d.TomlNew); err != nil {
-		return ui.Die("Could not copy "+r.p.NodeToml+" to staging", err.Error(), "Nothing has been changed.")
+		return r.refuse("Could not copy "+r.p.NodeToml+" to staging", err.Error())
 	}
 
 	if err := r.chooseBeneficiary(); err != nil {

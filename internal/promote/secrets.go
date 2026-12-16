@@ -114,11 +114,7 @@ func (r *Run) findKeyTools() error {
 	for _, name := range keyTools {
 		path, f := keyTool(r.p, name)
 		if f != nil {
-			next := "Nothing has been changed. Fix it, then re-run."
-			if r.st.Get("cutover_started") == "1" {
-				next = "The cutover had already begun; nothing more was changed. Fix it, then run: " + r.opt.Argv0 + " --resume"
-			}
-			return ui.Die(f[0], append(f[1:], next)...)
+			return r.refuse(f[0], f[1:]...)
 		}
 		r.tools.Paths[name] = path
 	}
@@ -127,9 +123,9 @@ func (r *Run) findKeyTools() error {
 
 // ── the keystore password ────────────────────────────────────────────
 
-// passwordFinding is the refusal for a .env that is not a plain small file,
-// or for a KEYSTORE_PASSWORD line that can be read two ways; nil when the
-// variable is simply not set.
+// passwordFinding says why .env yields no usable password: it is not a plain
+// small file, the KEYSTORE_PASSWORD line can be read two ways, or there is
+// none.
 func passwordFinding(envFile string) []string {
 	if why := nodeconf.EnvFileProblem(envFile); why != "" {
 		return []string{
@@ -140,7 +136,7 @@ func passwordFinding(envFile string) []string {
 	}
 	why := nodeconf.KeystorePasswordProblem(envFile)
 	if why == "" {
-		return nil
+		return []string{"KEYSTORE_PASSWORD not set in " + envFile}
 	}
 	return []string{
 		"KEYSTORE_PASSWORD in " + envFile + " cannot be used: " + why + ".",
@@ -148,21 +144,6 @@ func passwordFinding(envFile string) []string {
 		"they do. Keep one KEYSTORE_PASSWORD line, at the start of a line, with nothing",
 		"after the value.",
 	}
-}
-
-// noPassword is the live run's stop when .env yields no usable password. It
-// is reached before the state is consulted, so also on a resume into a
-// begun cutover, where the services are down and files may be placed: the
-// refusal says which of the two it is, and what to run next.
-func (r *Run) noPassword() error {
-	next := "Nothing has been changed. Fix the file, then re-run."
-	if r.st.Get("cutover_started") == "1" {
-		next = "The cutover had already begun; nothing more was changed. Fix the file, then run: " + r.opt.Argv0 + " --resume"
-	}
-	if f := passwordFinding(r.p.EnvFile); f != nil {
-		return ui.Die(f[0], append(f[1:], next)...)
-	}
-	return ui.Die("KEYSTORE_PASSWORD not set in "+r.p.EnvFile, next)
 }
 
 // ownKeystoreFinding opens the node's own keystores with the password as
@@ -196,11 +177,11 @@ func ownKeystoreFinding(t monad.Tools, p paths.Paths) []string {
 // long as the cutover has not begun. After that the live keys are the
 // migrated ones, which checkPassword reopens.
 func (r *Run) checkOwnKeystores() error {
-	if r.st.Get("cutover_started") == "1" {
+	if r.begun() {
 		return nil
 	}
 	if f := ownKeystoreFinding(r.tools, r.p); f != nil {
-		return ui.Die(f[0], append(f[1:], "Nothing on this node has been changed.")...)
+		return r.refuse(f[0], f[1:]...)
 	}
 	return nil
 }
@@ -211,11 +192,7 @@ func dryRunPassword(c *ui.Console, p paths.Paths, tools monad.Tools) int {
 	pw := nodeconf.LoadKeystorePassword(p.EnvFile)
 	defer ui.Zero(pw)
 	if len(pw) == 0 {
-		if f := passwordFinding(p.EnvFile); f != nil {
-			crossLines(c, f)
-		} else {
-			c.Cross("KEYSTORE_PASSWORD not set in " + p.EnvFile)
-		}
+		crossLines(c, passwordFinding(p.EnvFile))
 		return 1
 	}
 	c.OK("KEYSTORE_PASSWORD set")

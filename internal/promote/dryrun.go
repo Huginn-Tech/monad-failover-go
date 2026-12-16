@@ -169,10 +169,8 @@ func DryRun(c *ui.Console, p paths.Paths, keySourceDir, version string) int {
 		for _, p := range units.problems {
 			c.Cross(p)
 		}
-		if units.unmovable {
-			for _, l := range unitAdvice {
-				c.Println("  " + l)
-			}
+		for _, l := range units.advice() {
+			c.Println("  " + l)
 		}
 		fails++
 	} else {
