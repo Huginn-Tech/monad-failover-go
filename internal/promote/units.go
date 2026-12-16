@@ -139,10 +139,7 @@ func (r *Run) observeRPC() error {
 				"When it has settled: "+r.opt.Argv0+" --resume")
 		}
 	}
-	if err := r.st.Set("rpc_absent", absent); err != nil {
-		return err
-	}
-	return r.st.Set("rpc_inactive", inactive)
+	return r.st.SetAll([][2]string{{"rpc_absent", absent}, {"rpc_inactive", inactive}}...)
 }
 
 // A refused TCP connection alone is normal during RPC startup. Only an

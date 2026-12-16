@@ -540,10 +540,7 @@ func (r *Run) maskServices() error {
 				pre = append(pre, u)
 			}
 		}
-		if err := r.st.Set("premasked_units", strings.Join(pre, " ")); err != nil {
-			return err
-		}
-		if err := r.st.Set("mask_observed", "1"); err != nil {
+		if err := r.st.SetAll([][2]string{{"premasked_units", strings.Join(pre, " ")}, {"mask_observed", "1"}}...); err != nil {
 			return err
 		}
 	}

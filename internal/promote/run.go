@@ -279,10 +279,7 @@ func (r *Run) Promote() error {
 		if err := r.locationGuard(); err != nil {
 			return err
 		}
-		if err := r.st.Set("network", r.network); err != nil {
-			return err
-		}
-		if err := r.st.Set("last_step", "2"); err != nil {
+		if err := r.st.SetAll([][2]string{{"network", r.network}, {"last_step", "2"}}...); err != nil {
 			return err
 		}
 	}
@@ -290,9 +287,6 @@ func (r *Run) Promote() error {
 	if r.todo(3) {
 		r.c.Phase(3, PhasesTotal, "BACKUP CURRENT CONFIG")
 		if err := r.backupConfig(); err != nil {
-			return err
-		}
-		if err := r.st.Set("last_step", "3"); err != nil {
 			return err
 		}
 	}
@@ -558,7 +552,7 @@ func (r *Run) backupConfig() error {
 		}
 	}
 	r.c.OK("Config backed up to " + r.backupDir)
-	return r.st.Set("backup_dir", r.backupDir)
+	return r.st.SetAll([][2]string{{"backup_dir", r.backupDir}, {"last_step", "3"}}...)
 }
 
 // ── phase 4: validator keys into staging ─────────────────────────────
@@ -691,18 +685,13 @@ func (r *Run) importKeys() error {
 
 	// Bind the confirmed keys to their bytes now. Cutover re-checks these and
 	// refuses anything that changed after this confirmation.
-	for _, kv := range [][2]string{
+	return r.st.SetAll([][2]string{
 		{"secp_pub", r.secpPub},
 		{"bls_pub", r.blsPub},
 		{"staged_secp_sha", place.FileSHA(r.d.SecpNew)},
 		{"staged_bls_sha", place.FileSHA(r.d.BlsNew)},
 		{"last_step", "4"},
-	} {
-		if err := r.st.Set(kv[0], kv[1]); err != nil {
-			return err
-		}
-	}
-	return nil
+	}...)
 }
 
 // ── phase 5: beneficiary, node name, sequence, flags (staging copy) ──
@@ -746,7 +735,7 @@ func (r *Run) configure() error {
 	if r.foundKnown {
 		snapshotSeq = strconv.FormatUint(r.foundSeq, 10)
 	}
-	for _, kv := range [][2]string{
+	return r.st.SetAll([][2]string{
 		{"beneficiary", r.beneficiary},
 		{"ben_source", r.benSource},
 		{"node_name", r.nodeName},
@@ -758,12 +747,7 @@ func (r *Run) configure() error {
 		{"snapshot_seq", snapshotSeq},
 		{"snapshot_note", r.snapshotNote},
 		{"last_step", "5"},
-	} {
-		if err := r.st.Set(kv[0], kv[1]); err != nil {
-			return err
-		}
-	}
-	return nil
+	}...)
 }
 
 // readUnique returns the root-level value of key in the staged config, or
@@ -1048,7 +1032,7 @@ func (r *Run) signRecord() error {
 	}
 	r.c.OK("node.toml patched and verified")
 
-	for _, kv := range [][2]string{
+	return r.st.SetAll([][2]string{
 		{"ip", r.ip},
 		{"ip_source", r.ipSource},
 		{"detected_ip", r.detectedIP},
@@ -1059,12 +1043,7 @@ func (r *Run) signRecord() error {
 		// node.toml.new is final once the record is signed and patched in.
 		{"staged_toml_sha", place.FileSHA(r.d.TomlNew)},
 		{"last_step", "6"},
-	} {
-		if err := r.st.Set(kv[0], kv[1]); err != nil {
-			return err
-		}
-	}
-	return nil
+	}...)
 }
 
 // placementOwner never changes the live config directory or .env.

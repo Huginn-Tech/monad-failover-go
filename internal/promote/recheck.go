@@ -153,17 +153,12 @@ func (r *Run) recheckPlan() error {
 	}
 	// Only a reading that passed is recorded, and as a whole.
 	r.snapshotStatus, r.snapshotName, r.snapshotNote, r.foundSeq, r.foundKnown = "found", res.Name, "", res.Seq, true
-	for _, kv := range [][2]string{
+	return r.st.SetAll([][2]string{
 		{"snapshot_status", r.snapshotStatus},
 		{"snapshot_name", r.snapshotName},
 		{"snapshot_seq", strconv.FormatUint(res.Seq, 10)},
 		{"snapshot_note", ""},
-	} {
-		if err := r.st.Set(kv[0], kv[1]); err != nil {
-			return err
-		}
-	}
-	return nil
+	}...)
 }
 
 // warnIfSuperseded tells the operator, on a resume into an unfinished swap,
