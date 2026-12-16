@@ -79,9 +79,9 @@ func keyTool(p paths.Paths, name string) (path string, finding []string) {
 	if fault := toolFault(found, path, 0, "/"); fault != "" {
 		return "", []string{
 			name + " could be replaced by an account other than root: " + fault + ".",
-			"It receives the keystore password and the validator's secret keys. The file and",
-			"every directory above it and above a link to it have to be root-owned and not writable by group or",
-			"others (chown root:root, chmod go-w).",
+			"It receives the keystore password and the validator's secret keys. The file, the",
+			"directory of any link to it and every directory above them have to be root-owned",
+			"and not writable by group or others (chown root:root, chmod go-w).",
 		}
 	}
 	return path, nil
