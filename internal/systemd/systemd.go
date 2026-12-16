@@ -35,33 +35,24 @@ func runWithin(limit time.Duration, stdout, stderr io.Writer, args ...string) er
 	return cmd.Run()
 }
 
-// UnitFile returns the path systemd loaded the unit from, "" when the unit
-// is not found. A unit whose file lives in /etc/systemd/system cannot be
-// masked: mask works by placing a symlink at exactly that path.
-func UnitFile(unit string) (string, error) {
+// property is one value from `systemctl show`. An error is a query that failed.
+func property(unit, name string) (string, error) {
 	var out bytes.Buffer
-	if err := run(&out, io.Discard, "show", "--property=FragmentPath", "--value", unit); err != nil {
+	if err := run(&out, io.Discard, "show", "--property="+name, "--value", unit); err != nil {
 		return "", fmt.Errorf("cannot query %s: %w", unit, err)
 	}
 	return strings.TrimSpace(out.String()), nil
 }
 
+// UnitFile returns the path systemd loaded the unit from, "" when the unit
+// is not found. A unit whose file lives in /etc/systemd/system cannot be
+// masked: mask works by placing a symlink at exactly that path.
+func UnitFile(unit string) (string, error) { return property(unit, "FragmentPath") }
+
 // Maskable reports whether mask can take effect for a unit at path.
 func Maskable(path string) bool {
 	return path != "" && !strings.HasPrefix(path, "/etc/systemd/system/")
 }
-
-// IsEnabled returns the first line systemctl prints ("masked", "enabled",
-// ...) or "" when the query fails.
-func IsEnabled(unit string) string {
-	var out bytes.Buffer
-	_ = run(&out, io.Discard, "is-enabled", unit)
-	line, _, _ := strings.Cut(out.String(), "\n")
-	return strings.TrimSpace(line)
-}
-
-// IsMasked reports whether the unit is masked.
-func IsMasked(unit string) bool { return IsEnabled(unit) == "masked" }
 
 // IsActive reports whether the unit is active.
 func IsActive(unit string) bool {
@@ -94,11 +85,10 @@ func Start(stdout, stderr io.Writer, units ...string) error {
 
 // ActiveState distinguishes a failed query from a confirmed stopped unit.
 func ActiveState(unit string) (string, error) {
-	var out bytes.Buffer
-	if err := run(&out, io.Discard, "show", "--property=ActiveState", "--value", unit); err != nil {
-		return "", fmt.Errorf("cannot query %s: %w", unit, err)
+	value, err := property(unit, "ActiveState")
+	if err != nil {
+		return "", err
 	}
-	value := strings.TrimSpace(out.String())
 	switch value {
 	case "active", "inactive", "failed", "activating", "deactivating", "reloading", "refreshing", "maintenance":
 		return value, nil
@@ -106,6 +96,8 @@ func ActiveState(unit string) (string, error) {
 	return "", fmt.Errorf("unknown active state for %s: %q", unit, value)
 }
 
+// Masked reports whether the unit is masked across a reboot. Only the answers
+// listed are taken for one; a failed or unknown one is an error.
 func Masked(unit string) (bool, error) {
 	var out bytes.Buffer
 	err := run(&out, io.Discard, "is-enabled", unit)
@@ -132,12 +124,12 @@ func ActiveFor(unit string) (time.Duration, bool) {
 	if !IsActive(unit) {
 		return 0, false
 	}
-	var out bytes.Buffer
-	if err := run(&out, io.Discard, "show", "--property=ActiveEnterTimestampMonotonic", "--value", unit); err != nil {
+	value, err := property(unit, "ActiveEnterTimestampMonotonic")
+	if err != nil {
 		return 0, false
 	}
 	// microseconds since boot, on the clock /proc/uptime counts in seconds
-	started, err := strconv.ParseInt(strings.TrimSpace(out.String()), 10, 64)
+	started, err := strconv.ParseInt(value, 10, 64)
 	if err != nil || started <= 0 {
 		return 0, false
 	}
