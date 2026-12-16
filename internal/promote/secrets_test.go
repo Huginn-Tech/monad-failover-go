@@ -344,6 +344,29 @@ func TestKeyToolAnotherAccountCouldReplaceIsFound(t *testing.T) {
 	}
 }
 
+// A directory another account can write to, and one that is not there, do
+// not stay in PATH.
+func TestOnlyTrustedDirectoriesStayInPath(t *testing.T) {
+	base := t.TempDir()
+	good, open := filepath.Join(base, "good"), filepath.Join(base, "open")
+	for dir, mode := range map[string]os.FileMode{base: 0o700, good: 0o700, open: 0o777} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	below := filepath.Join(open, "below")
+	if err := os.Mkdir(below, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got := trustedDirs([]string{open, below, filepath.Join(base, "missing"), good}, os.Geteuid(), base)
+	if len(got) != 1 || got[0] != good {
+		t.Errorf("trusted %v, want only %s", got, good)
+	}
+}
+
 // The tool is found once, behind a symlink here. What PATH and the link lead
 // to afterwards does not matter, and a tool that was not found is never run.
 func TestKeyToolFoundOnceIsTheOneThatRuns(t *testing.T) {

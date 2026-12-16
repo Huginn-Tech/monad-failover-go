@@ -6,7 +6,10 @@ Less code, the same procedure.
 
 - `monad-keystore` and `monad-sign-name-record` are found once, checked up to
   `/` with any link that led to them, and then run by that absolute path.
-  Other `PATH` entries are no longer judged.
+  Other commands come only from the system directories and the key tools'
+  own, never from a directory another account can write to.
+- `monad-status` runs as the `monad` user. The script executes `.env`, which
+  that account can write.
 - Values that belong together are saved in one write. A state file that
   cannot be read stops the run and is not written over.
 - Stops during the switch no longer say that nothing was changed or that a

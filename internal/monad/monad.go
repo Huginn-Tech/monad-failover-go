@@ -23,6 +23,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/s0urledd/monad-failover-go/internal/nodeconf"
@@ -281,6 +282,12 @@ func StatusWithin(limit time.Duration) (status, blockDiff string, ok bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "monad-status")
+	cmd.WaitDelay = 5 * time.Second // for a child that keeps the output open
+	if os.Geteuid() == 0 {
+		if err := asMonad(cmd); err != nil {
+			return "", "", false
+		}
+	}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, io.Discard
 	err := cmd.Run()
@@ -309,6 +316,23 @@ func StatusWithin(limit time.Duration) (status, blockDiff string, ok bool) {
 	default:
 		return status, blockDiff, true
 	}
+}
+
+// asMonad makes cmd run as the monad account, in a session of its own so
+// that it has no hold on root's terminal. monad-status sources .env, which
+// that account owns: as root it would run whatever is written there.
+func asMonad(cmd *exec.Cmd) error {
+	uid, gid, err := MonadIDs()
+	if err != nil {
+		return err
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)},
+		Setsid:     true,
+	}
+	cmd.Dir = "/"
+	cmd.Env = append(os.Environ(), "HOME=/")
+	return nil
 }
 
 var errNoMonadUser = errors.New("monad user not found")
