@@ -47,7 +47,7 @@ On the target node, as root:
 ```bash
 cd "$(mktemp -d)" &&
 curl --proto '=https' -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.7/monad-failover &&
-echo "dd4ccaa4efe6f3745ea3b783d7343f484cc0f98936adee1927f54747d4f46e71  monad-failover" | sha256sum -c - &&
+echo "463284a01ca01010d925bdb5bcdd7b90af2e14f9d7f06d9d4a2c909a0c0fdcca  monad-failover" | sha256sum -c - &&
 install -m 755 monad-failover /usr/local/bin/monad-failover
 ```
 
