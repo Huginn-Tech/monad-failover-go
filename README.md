@@ -13,10 +13,7 @@ backups, so it also works when the old server is gone.
 
 A testnet run. Host name and IP address are replaced, waits are shortened.
 
-| Release | For | Download |
-|---|---|---|
-| `0.4.7` | Monad 0.16.7, 0.17.0 and 0.17.1 | [v0.4.7](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.7) |
-| `0.4.2` | Monad 0.16.x | [v0.4.2](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.2) |
+[Latest Release](https://github.com/Huginn-Tech/monad-failover-go/releases/latest) · [All Releases](https://github.com/Huginn-Tech/monad-failover-go/releases)
 
 ## Before you start
 
@@ -131,6 +128,7 @@ Logs and backups are under `/var/lib/monad-failover/`.
 
 | | Supported |
 |---|---|
+| Monad | 0.17.1 |
 | `node.toml` endpoint | `self_address = "IP:8000"`, or `self_address = "IP"` with `self_tcp_port = 8000`; `self_auth_port = 8001` |
 | Not supported | Custom P2P ports, direct UDP, encrypted TCP, symbolic links in the config path or for `.env`, `node.toml`, `id-secp` and `id-bls` |
 | `monad-rpc` | Optional. Stopped for the switch, then left as found |
