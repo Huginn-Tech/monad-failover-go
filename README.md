@@ -15,7 +15,7 @@ A testnet run. Host name and IP address are replaced, waits are shortened.
 
 | Release | For | Download |
 |---|---|---|
-| `0.4.6` | Monad 0.16.7 and 0.17.0 | [v0.4.6](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.6) |
+| `0.4.7` | Monad 0.16.7, 0.17.0 and 0.17.1 | [v0.4.7](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.7) |
 | `0.4.2` | Monad 0.16.x | [v0.4.2](https://github.com/Huginn-Tech/monad-failover-go/releases/tag/v0.4.2) |
 
 ## Before you start
@@ -46,8 +46,8 @@ On the target node, as root:
 
 ```bash
 cd "$(mktemp -d)" &&
-curl --proto '=https' -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.6/monad-failover &&
-echo "dd4ccaa4efe6f3745ea3b783d7343f484cc0f98936adee1927f54747d4f46e71  monad-failover" | sha256sum -c - &&
+curl --proto '=https' -fsSLO https://github.com/Huginn-Tech/monad-failover-go/releases/download/v0.4.7/monad-failover &&
+echo "463284a01ca01010d925bdb5bcdd7b90af2e14f9d7f06d9d4a2c909a0c0fdcca  monad-failover" | sha256sum -c - &&
 install -m 755 monad-failover /usr/local/bin/monad-failover
 ```
 
@@ -58,7 +58,7 @@ With Go 1.26.12 on Linux. It gives the same checksum as the release binary.
 
 ```bash
 git clone https://github.com/Huginn-Tech/monad-failover-go &&
-cd monad-failover-go && git checkout v0.4.6 &&
+cd monad-failover-go && git checkout v0.4.7 &&
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o monad-failover ./cmd/monad-failover &&
 sha256sum monad-failover &&
 install -m 755 monad-failover /usr/local/bin/monad-failover

@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.7 — 2026-12-17
 
-Less code, the same procedure.
+Less code, the same procedure. For Monad 0.16.7, 0.17.0 and 0.17.1.
 
 - `monad-keystore` and `monad-sign-name-record` are found once, checked up to
   `/` with any link that led to them, and then run by that absolute path.
